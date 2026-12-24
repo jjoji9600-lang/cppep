@@ -26,6 +26,18 @@ static void check(bool cond, const char* msg) {
 int main() {
     std::printf("=== cppep 核心引擎单元测试与性能基准 ===\n");
 
+    // 动态获取仓库根目录（兼容本地与 GitHub Actions Runner 等任意路径）
+    wchar_t cwd_buf[MAX_PATH] = {};
+    GetCurrentDirectoryW(MAX_PATH, cwd_buf);
+    std::wstring repo_root = normalize_path(cwd_buf);
+    if (!path_is_directory(join_path(repo_root, L"src"))) {
+        wchar_t exe_buf[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+        repo_root = parent_path(parent_path(exe_buf));
+    }
+    std::wstring src_dir = join_path(repo_root, L"src");
+    std::wstring build_dir = join_path(repo_root, L"build");
+
     // 1. 自然排序测试
     check(natural_compare_icase(L"file2.txt", L"file10.txt") < 0, "natural_compare: file2 < file10");
     check(natural_compare_icase(L"IMG_10.png", L"img_2.png") > 0, "natural_compare: IMG_10 > img_2 (icase)");
@@ -50,8 +62,8 @@ int main() {
     check(classify_extension(L"", true, label) == FileCategory::Folder && label == L"文件夹", "classify dir");
 
     // 4. 实测高速目录枚举 + 异步文件夹大小计算
-    EnumResult er = enumerate_directory(L"D:\\tmp\\cppep", true);
-    check(er.ok && er.entries.size() >= 3, "enumerate_directory D:\\tmp\\cppep");
+    EnumResult er = enumerate_directory(repo_root, true);
+    check(er.ok && er.entries.size() >= 3, "enumerate_directory repo_root");
     std::printf("       -> %zu 项, 耗时 %.2f ms\n", er.entries.size(), er.elapsed_ms);
 
     {
@@ -59,7 +71,7 @@ int main() {
         uint64_t fc = 0, dc = 0;
         std::atomic<uint64_t> gen{ 1 };
         auto t0 = std::chrono::steady_clock::now();
-        uint64_t bytes = compute_folder_size_fast(L"D:\\tmp\\cppep\\src", &gen, 1, cancelled, &fc, &dc);
+        uint64_t bytes = compute_folder_size_fast(src_dir, &gen, 1, cancelled, &fc, &dc);
         auto t1 = std::chrono::steady_clock::now();
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         check(!cancelled && bytes > 0 && fc > 0, "compute_folder_size_fast src");
@@ -101,7 +113,7 @@ int main() {
     {
         SearchIndex index;
         std::atomic<bool> done{ false };
-        index.build_async(L"D:\\tmp\\cppep", 50000, [&](const SearchIndexStats&) {
+        index.build_async(repo_root, 50000, [&](const SearchIndexStats&) {
             done.store(true);
         });
         while (!done.load()) {
@@ -117,7 +129,8 @@ int main() {
 
     // 8. 隔离目录文件操作闭环测试（创建 -> 重命名 -> 复制 -> 永久删除）
     {
-        std::wstring base = L"D:\\tmp\\cppep\\build\\_selftest_tmp";
+        CreateDirectoryW(build_dir.c_str(), nullptr);
+        std::wstring base = join_path(build_dir, L"_selftest_tmp");
         std::wstring err, created_dir, created_file, renamed_file;
         std::atomic<bool> cancel{ false };
         // 先清理可能残留
