@@ -137,6 +137,9 @@ enum MenuCmd : UINT {
     CMD_SEARCH_COPY_FILE,
     CMD_SEARCH_REVEAL,
     CMD_SEARCH_PROPS,
+    CMD_OPEN_REPO,
+    CMD_OPEN_RELEASES,
+    CMD_COPY_VERSION,
 };
 
 // 构建简易面包屑段落
@@ -2093,6 +2096,7 @@ void CppepApp::on_mouse_move(float x, float y) {
                h.kind == HitKind::BtnToggleView || h.kind == HitKind::BtnToggleHidden || h.kind == HitKind::BtnToggleTheme ||
                h.kind == HitKind::BtnToggleFolderSizes || h.kind == HitKind::BtnSaveWorkspace ||
                h.kind == HitKind::BtnOpenSearch || h.kind == HitKind::BtnToggleOps || h.kind == HitKind::BtnCancelOp ||
+               h.kind == HitKind::BtnVersionMenu ||
                h.kind == HitKind::SidebarTab || h.kind == HitKind::SidebarTabClose || h.kind == HitKind::SidebarQuickLink ||
                h.kind == HitKind::SidebarDrive || h.kind == HitKind::SidebarWorkspace ||
                h.kind == HitKind::BreadcrumbSeg || h.kind == HitKind::PaneHeaderCol || h.kind == HitKind::PaneTreeChevron ||
@@ -2183,6 +2187,12 @@ void CppepApp::on_lbutton_down(float x, float y, bool double_click, WPARAM mods)
         case HitKind::BtnCancelOp:
             cancel_active_op();
             break;
+        case HitKind::BtnVersionMenu: {
+            POINT pt{ to_px(x), to_px(y) };
+            ClientToScreen(hwnd_, &pt);
+            show_version_menu(pt);
+            break;
+        }
         case HitKind::BtnNewTab:
             if (auto* t = panes_[active_pane_].current()) {
                 open_new_tab(active_pane_, t->path);
@@ -2574,6 +2584,35 @@ void CppepApp::on_key_down(WPARAM vk) {
     }
 }
 
+void CppepApp::show_version_menu(const POINT& screen_pt) {
+    std::wstring ver = app_version_wide();
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, (L"当前版本: " + ver).c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_REPO, L"打开 GitHub 项目主页");
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_RELEASES, L"检查更新 / Releases 页面");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CMD_COPY_VERSION, L"复制版本号");
+
+    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+
+    switch (cmd) {
+        case CMD_OPEN_REPO:
+            ShellExecuteW(hwnd_, L"open", L"https://github.com/jjoji9600-lang/cppep", nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case CMD_OPEN_RELEASES:
+            ShellExecuteW(hwnd_, L"open", L"https://github.com/jjoji9600-lang/cppep/releases", nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case CMD_COPY_VERSION:
+            clipboard_set_text(hwnd_, ver);
+            show_toast(L"已复制版本号: " + ver);
+            break;
+        default:
+            break;
+    }
+}
+
 void CppepApp::show_search_hit_menu(const POINT& screen_pt, int hit_idx) {
     if (hit_idx < 0 || hit_idx >= static_cast<int>(search_hits_.size())) return;
     const SearchHit hit = search_hits_[hit_idx];
@@ -2949,10 +2988,17 @@ void CppepApp::render_sidebar(float h) {
     rt_->DrawLine(D2D1_POINT_2F{ 23.0f, 25.0f }, D2D1_POINT_2F{ 27.0f, 25.0f }, brush(hex_color(0xFFFFFF)), 1.5f);
     rt_->DrawLine(D2D1_POINT_2F{ 27.0f, 25.0f }, D2D1_POINT_2F{ 23.8f, 28.4f }, brush(hex_color(0xFFFFFF)), 1.5f);
     draw_text_line(L"cppep", fmt_title_, mk_rect(44, 12, 102, 34), theme_.text_primary);
-    // 版本号徽标（随 GitHub Release 标签自动注入）
+    // 版本号徽标（随 GitHub Release 标签自动注入，点击可跳转项目主页 / Releases）
     D2D1_RECT_F ver_r = mk_rect(98, 15, 178, 32);
-    rt_->FillRoundedRectangle(mk_rrect(ver_r.left, ver_r.top, ver_r.right, ver_r.bottom, 4.0f), brush(theme_.accent_soft));
+    bool ver_hov = (hover_target_.kind == HitKind::BtnVersionMenu);
+    rt_->FillRoundedRectangle(mk_rrect(ver_r.left, ver_r.top, ver_r.right, ver_r.bottom, 4.0f),
+                              brush(ver_hov ? theme_.bg_hover : theme_.accent_soft));
+    if (ver_hov) {
+        rt_->DrawRoundedRectangle(mk_rrect(ver_r.left, ver_r.top, ver_r.right, ver_r.bottom, 4.0f),
+                                  brush(theme_.accent), 1.0f);
+    }
     draw_text_line(app_version_wide(), fmt_ui_sm_, ver_r, theme_.text_accent, DWRITE_TEXT_ALIGNMENT_CENTER);
+    hit_rects_.push_back({ ver_r, { HitKind::BtnVersionMenu } });
 
     // 新建标签按钮
     D2D1_RECT_F new_tab_r = mk_rect(kSidebarW - 38, 12, kSidebarW - 14, 34);
