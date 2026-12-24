@@ -45,7 +45,7 @@ $Libs = @(
     "-lole32", "-loleaut32", "-luuid",
     "-lshell32", "-lshlwapi", "-ldwmapi",
     "-lcomctl32", "-lgdi32", "-luser32", "-ladvapi32",
-    "-static-libgcc", "-static-libstdc++", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic"
+    "-static", "-static-libgcc", "-static-libstdc++"
 )
 
 $OutExe = Join-Path $BuildDir $OutName
@@ -64,7 +64,7 @@ Write-Host "编译成功！体积: $SizeKB KB" -ForegroundColor Green
 $HostExe = Join-Path $BuildDir "cppep_shell_host.exe"
 Write-Host "正在编译隔离右键宿主 -> $HostExe" -ForegroundColor Cyan
 & g++ @CommonFlags "-municode" "-mwindows" "$Root\src\shell_host\shell_host_main.cpp" $ResObj -o $HostExe `
-    -lole32 -luuid -lshell32 -lshlwapi -luser32 -static-libgcc -static-libstdc++ "-Wl,-Bstatic" -lwinpthread "-Wl,-Bdynamic"
+    -lole32 -luuid -lshell32 -lshlwapi -luser32 -static -static-libgcc -static-libstdc++
 if ($LASTEXITCODE -ne 0) { throw "编译 cppep_shell_host.exe 失败" }
 if (-not $env:GITHUB_ACTIONS) {
     & icacls $HostExe /setintegritylevel Medium | Out-Null
@@ -82,7 +82,7 @@ if ($Test) {
         "$Root\src\platform\search_index.cpp",
         "$Root\src\platform\everything_ipc.cpp"
     )
-    & g++ @CommonFlags @BenchSrc -o $BenchExe -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -ladvapi32 -luser32 -static-libgcc -static-libstdc++ "-Wl,-Bstatic" -lwinpthread "-Wl,-Bdynamic"
+    & g++ @CommonFlags @BenchSrc -o $BenchExe -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -ladvapi32 -luser32 -static -static-libgcc -static-libstdc++
     if ($LASTEXITCODE -ne 0) { throw "编译测试失败" }
     & $BenchExe
     if ($LASTEXITCODE -ne 0) { throw "测试运行失败" }
