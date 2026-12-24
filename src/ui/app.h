@@ -32,6 +32,7 @@ enum AppMsg : UINT {
     WM_APP_DRIVES_READY   = WM_APP + 110,
     WM_APP_FOLDER_SIZE    = WM_APP + 111,
     WM_APP_TREE_EXPANDED  = WM_APP + 112,
+    WM_APP_ICON_READY     = WM_APP + 113,
 };
 
 // 命中测试按钮 ID
@@ -153,6 +154,10 @@ private:
     void async_build_index(const std::wstring& root_path);
     void async_run_search(const std::wstring& query);
     void request_thumbnail(const std::wstring& path);
+    void request_shell_icon(const std::wstring& cache_key, const std::wstring& query_path,
+                            bool is_dir, bool use_file_attributes, bool large_icon);
+    ID2D1Bitmap* lookup_or_request_icon(const std::wstring& root_dir, const FileEntry& e, bool large_icon);
+    void release_icon_cache();
     void open_quick_look(const std::wstring& path);
     void close_quick_look();
     void refresh_quick_look_for_focus();
@@ -352,6 +357,11 @@ private:
     std::list<std::wstring> thumb_lru_;
     std::unordered_map<std::wstring, ThumbEntry> thumb_cache_;
     std::unordered_set<std::wstring> thumb_inflight_;
+
+    // Windows 真实文件/程序图标 GPU 缓存（按扩展名或 exe/lnk 路径缓存，零卡顿）
+    static constexpr size_t kMaxIcons = 512;
+    std::unordered_map<std::wstring, ID2D1Bitmap*> icon_cache_;
+    std::unordered_set<std::wstring> icon_inflight_;
 
     // 操作中心（后台 Copy/Move/Delete）
     std::atomic<uint64_t> next_op_id_{ 1 };

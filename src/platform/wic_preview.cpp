@@ -2,6 +2,7 @@
 #include "win_fs.h"
 #include "../core/format.h"
 #include <windows.h>
+#include <shellapi.h>
 #include <wincodec.h>
 #include <algorithm>
 #include <cstdio>
@@ -272,6 +273,64 @@ PreviewData load_quick_look(const std::wstring& path, uint64_t request_gen) {
     }
     pd.text_content = std::move(hex);
     return pd;
+}
+
+bool extract_shell_icon_bgra(const std::wstring& path_or_ext,
+                             bool is_dir,
+                             bool use_file_attributes,
+                             bool large_icon,
+                             std::vector<uint8_t>& out_bgra,
+                             uint32_t& out_w,
+                             uint32_t& out_h) {
+    // SHGetFileInfoW 在 STA 下兼容性最好；若当前线程已以其他模式初始化则安全忽略
+    HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool should_uninit = SUCCEEDED(com_hr);
+
+    SHFILEINFOW sfi{};
+    UINT flags = SHGFI_ICON | (large_icon ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+    DWORD attrs = 0;
+    if (use_file_attributes) {
+        flags |= SHGFI_USEFILEATTRIBUTES;
+        attrs = is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    }
+
+    DWORD_PTR res = SHGetFileInfoW(path_or_ext.c_str(), attrs, &sfi, sizeof(sfi), flags);
+    if (!res || !sfi.hIcon) {
+        if (should_uninit) CoUninitialize();
+        return false;
+    }
+
+    bool ok = false;
+    IWICImagingFactory* factory = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_IWICImagingFactory, reinterpret_cast<void**>(&factory))) && factory) {
+        IWICBitmap* wic_bmp = nullptr;
+        IWICFormatConverter* converter = nullptr;
+        if (SUCCEEDED(factory->CreateBitmapFromHICON(sfi.hIcon, &wic_bmp)) && wic_bmp) {
+            UINT w = 0, h = 0;
+            if (SUCCEEDED(wic_bmp->GetSize(&w, &h)) && w > 0 && h > 0) {
+                if (SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+                    SUCCEEDED(converter->Initialize(wic_bmp, GUID_WICPixelFormat32bppPBGRA,
+                                                    WICBitmapDitherTypeNone, nullptr, 0.0,
+                                                    WICBitmapPaletteTypeCustom))) {
+                    UINT stride = w * 4;
+                    out_bgra.resize(static_cast<size_t>(stride) * h);
+                    if (SUCCEEDED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(out_bgra.size()), out_bgra.data()))) {
+                        out_w = w;
+                        out_h = h;
+                        ok = true;
+                    }
+                }
+            }
+        }
+        if (converter) converter->Release();
+        if (wic_bmp) wic_bmp->Release();
+        factory->Release();
+    }
+
+    DestroyIcon(sfi.hIcon);
+    if (should_uninit) CoUninitialize();
+    return ok;
 }
 
 } // namespace cppep

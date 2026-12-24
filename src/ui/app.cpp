@@ -73,6 +73,19 @@ struct FolderSizePayload {
     bool finished;
 };
 
+struct DecodedIcon {
+    std::wstring cache_key;
+    std::vector<uint8_t> bgra;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// 判断该扩展名是否可能每个文件都有独立图标（需要按完整路径而非扩展名缓存）
+inline bool has_per_file_icon(const std::wstring& ext) {
+    return ext == L"exe" || ext == L"lnk" || ext == L"ico" || ext == L"url" ||
+           ext == L"msi" || ext == L"scr" || ext == L"cpl";
+}
+
 // 安全 COM Release
 template <typename T>
 inline void safe_release(T*& p) {
@@ -160,6 +173,7 @@ CppepApp::~CppepApp() {
     pool_.shutdown();
 
     release_thumb_cache();
+    release_icon_cache();
     safe_release(preview_bitmap_);
     discard_render_target();
     safe_release(fmt_ui_);
@@ -250,9 +264,18 @@ bool CppepApp::ensure_render_target() {
 
 void CppepApp::discard_render_target() {
     release_thumb_cache();
+    release_icon_cache();
     safe_release(preview_bitmap_);
     safe_release(shared_brush_);
     safe_release(rt_);
+}
+
+void CppepApp::release_icon_cache() {
+    for (auto& kv : icon_cache_) {
+        safe_release(kv.second);
+    }
+    icon_cache_.clear();
+    icon_inflight_.clear();
 }
 
 void CppepApp::release_thumb_cache() {
@@ -901,6 +924,33 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_APP_ICON_READY: {
+            std::unique_ptr<DecodedIcon> ic(reinterpret_cast<DecodedIcon*>(lp));
+            if (!ic) return 0;
+            icon_inflight_.erase(ic->cache_key);
+            if (ic->bgra.empty() || ic->width == 0 || ic->height == 0) return 0;
+            if (!ensure_render_target()) return 0;
+
+            D2D1_BITMAP_PROPERTIES bprops{};
+            bprops.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            bprops.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+            bprops.dpiX = 96.0f;
+            bprops.dpiY = 96.0f;
+
+            ID2D1Bitmap* bmp = nullptr;
+            if (SUCCEEDED(rt_->CreateBitmap(D2D1_SIZE_U{ ic->width, ic->height },
+                                            ic->bgra.data(), ic->width * 4, &bprops, &bmp)) && bmp) {
+                if (icon_cache_.size() >= kMaxIcons) {
+                    auto it = icon_cache_.begin();
+                    safe_release(it->second);
+                    icon_cache_.erase(it);
+                }
+                icon_cache_[ic->cache_key] = bmp;
+                invalidate();
+            }
+            return 0;
+        }
+
         case WM_APP_THUMB_READY: {
             std::unique_ptr<DecodedThumb> th(reinterpret_cast<DecodedThumb*>(lp));
             if (!th) return 0;
@@ -1397,6 +1447,57 @@ void CppepApp::async_run_search(const std::wstring& query) {
         }
     });
     invalidate();
+}
+
+void CppepApp::request_shell_icon(const std::wstring& cache_key,
+                                    const std::wstring& query_path,
+                                    bool is_dir,
+                                    bool use_file_attributes,
+                                    bool large_icon) {
+    if (icon_cache_.find(cache_key) != icon_cache_.end()) return;
+    if (icon_inflight_.find(cache_key) != icon_inflight_.end()) return;
+    if (icon_inflight_.size() > 64) return; // 控制并发提取数，滚动丝滑
+
+    icon_inflight_.insert(cache_key);
+    HWND hwnd = hwnd_;
+    pool_.enqueue([hwnd, cache_key, query_path, is_dir, use_file_attributes, large_icon]() {
+        auto* out = new DecodedIcon();
+        out->cache_key = cache_key;
+        extract_shell_icon_bgra(query_path, is_dir, use_file_attributes, large_icon,
+                                out->bgra, out->width, out->height);
+        PostMessageW(hwnd, WM_APP_ICON_READY, 0, reinterpret_cast<LPARAM>(out));
+    });
+}
+
+ID2D1Bitmap* CppepApp::lookup_or_request_icon(const std::wstring& root_dir, const FileEntry& e, bool large_icon) {
+    std::wstring prefix = large_icon ? L"L:" : L"S:";
+    std::wstring key;
+    std::wstring query_path;
+    bool use_attrs = true;
+
+    if (e.is_dir) {
+        key = prefix + L"<DIR>";
+        query_path = L"folder";
+        use_attrs = true;
+    } else if (has_per_file_icon(e.ext)) {
+        std::wstring full = entry_full_path(root_dir, e);
+        key = prefix + to_lower_copy(full);
+        query_path = full;
+        use_attrs = false;
+    } else if (!e.ext.empty()) {
+        key = prefix + L"." + e.ext;
+        query_path = L"file." + e.ext;
+        use_attrs = true;
+    } else {
+        key = prefix + L"<FILE>";
+        query_path = L"file";
+        use_attrs = true;
+    }
+
+    auto it = icon_cache_.find(key);
+    if (it != icon_cache_.end()) return it->second;
+    request_shell_icon(key, query_path, e.is_dir, use_attrs, large_icon);
+    return nullptr;
 }
 
 void CppepApp::request_thumbnail(const std::wstring& path) {
@@ -3122,9 +3223,14 @@ void CppepApp::render_details_view(PaneState& pane, TabState& tab, bool is_activ
             draw_text_line(glyph, fmt_ui_sm_, ch_r, ch_hov ? theme_.accent : theme_.text_muted, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
 
-        // 类别矢量图标
+        // 真实 Windows 文件/程序/文件夹图标（后台异步提取并缓存，加载前用矢量图标平滑兜底）
         float icon_x = chevron_x + 20.0f;
-        draw_category_icon(e.category, icon_x, ry + 7.0f, 16.0f);
+        if (ID2D1Bitmap* ic_bmp = lookup_or_request_icon(tab.path, e, false)) {
+            rt_->DrawBitmap(ic_bmp, mk_rect(icon_x, ry + 7.0f, icon_x + 16.0f, ry + 23.0f),
+                            1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        } else {
+            draw_category_icon(e.category, icon_x, ry + 7.0f, 16.0f);
+        }
 
         D2D1_COLOR_F name_col = e.is_hidden ? theme_.text_muted : theme_.text_primary;
         draw_text_line(e.name, fmt_ui_, mk_rect(icon_x + 24.0f, ry, pane.col_x_modified - 6.0f, ry + kRowH), name_col);
@@ -3243,7 +3349,14 @@ void CppepApp::render_grid_view(PaneState& pane, TabState& tab, bool is_active_p
             }
             if (!drew_thumb) {
                 float ic_sz = 44.0f;
-                draw_category_icon(e.category, (tb.left + tb.right - ic_sz) * 0.5f, (tb.top + tb.bottom - ic_sz) * 0.5f, ic_sz);
+                float ix = (tb.left + tb.right - ic_sz) * 0.5f;
+                float iy = (tb.top + tb.bottom - ic_sz) * 0.5f;
+                if (ID2D1Bitmap* ic_bmp = lookup_or_request_icon(tab.path, e, true)) {
+                    rt_->DrawBitmap(ic_bmp, mk_rect(ix, iy, ix + ic_sz, iy + ic_sz),
+                                    1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                } else {
+                    draw_category_icon(e.category, ix, iy, ic_sz);
+                }
             }
 
             draw_text_line(e.name, fmt_ui_sm_, mk_rect(card.left + 6, tb.bottom + 6, card.right - 6, card.bottom - 6),
@@ -3417,7 +3530,22 @@ void CppepApp::render_search_palette(float w, float h) {
         } else if (hov) {
             rt_->FillRoundedRectangle(mk_rrect(hr.left, hr.top, hr.right, hr.bottom, 6.0f), brush(theme_.bg_hover));
         }
-        draw_category_icon(hit.is_dir ? FileCategory::Folder : FileCategory::Other, hr.left + 10, ry + 12, 16);
+        FileEntry fake;
+        fake.name = hit.name;
+        fake.is_dir = hit.is_dir;
+        fake.full_path = hit.full_path;
+        if (!hit.is_dir) {
+            size_t dot = hit.name.find_last_of(L'.');
+            if (dot != std::wstring::npos && dot > 0 && dot + 1 < hit.name.size()) {
+                fake.ext = to_lower_copy(hit.name.substr(dot + 1));
+            }
+        }
+        if (ID2D1Bitmap* ic_bmp = lookup_or_request_icon(hit.parent_dir, fake, false)) {
+            rt_->DrawBitmap(ic_bmp, mk_rect(hr.left + 10, ry + 12, hr.left + 26, ry + 28),
+                            1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        } else {
+            draw_category_icon(hit.is_dir ? FileCategory::Folder : FileCategory::Other, hr.left + 10, ry + 12, 16);
+        }
         draw_text_line(hit.name, fmt_ui_bold_, mk_rect(hr.left + 34, ry + 2, hr.right - 12, ry + 21), theme_.text_primary);
         draw_text_line(hit.parent_dir, fmt_ui_sm_, mk_rect(hr.left + 34, ry + 20, hr.right - 12, ry + 38), theme_.text_muted);
         hit_rects_.push_back({ hr, { HitKind::SearchHitRow, 0, i } });

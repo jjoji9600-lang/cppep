@@ -18,4 +18,13 @@ bool decode_image_wic(const std::wstring& path,
 // 后台线程加载 Quick Look 预览内容（图片/文本代码/文件夹统计/二进制信息）
 PreviewData load_quick_look(const std::wstring& path, uint64_t request_gen);
 
+// 后台线程通过 SHGetFileInfoW + WIC 提取真实 Windows 文件/程序/文件夹图标（保留完整透明通道）
+bool extract_shell_icon_bgra(const std::wstring& path_or_ext,
+                             bool is_dir,
+                             bool use_file_attributes,
+                             bool large_icon,
+                             std::vector<uint8_t>& out_bgra,
+                             uint32_t& out_w,
+                             uint32_t& out_h);
+
 } // namespace cppep
