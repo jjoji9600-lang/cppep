@@ -187,6 +187,7 @@ private:
     void on_mouse_wheel(float x, float y, int delta, WPARAM mods);
     void on_key_down(WPARAM vk);
     void show_context_menu(const POINT& screen_pt, int pane_idx, int clicked_vrow);
+    void show_search_hit_menu(const POINT& screen_pt, int hit_idx);
 
     // Direct2D 渲染流水线
     void render();

@@ -16,6 +16,18 @@ namespace cppep {
 
 namespace {
 
+#if __has_include("version.h")
+#include "version.h"
+#endif
+#ifndef CPPEP_VERSION
+#define CPPEP_VERSION "dev"
+#endif
+
+// 将编译期版本号转为宽字符串（供标题栏/侧边栏展示）
+inline std::wstring app_version_wide() {
+    return utf8_to_wide(CPPEP_VERSION);
+}
+
 constexpr DWORD kDwmDarkModeAttr = 20;
 constexpr UINT_PTR kEditSubclassId = 1;
 constexpr UINT_PTR kToastTimerId = 1001;
@@ -118,6 +130,13 @@ enum MenuCmd : UINT {
     CMD_REFRESH,
     CMD_SELECT_ALL,
     CMD_OPEN_OTHER_PANE,
+    CMD_SEARCH_OPEN,
+    CMD_SEARCH_OPEN_PARENT,
+    CMD_SEARCH_COPY_FULL_PATH,
+    CMD_SEARCH_COPY_DIR_PATH,
+    CMD_SEARCH_COPY_FILE,
+    CMD_SEARCH_REVEAL,
+    CMD_SEARCH_PROPS,
 };
 
 // 构建简易面包屑段落
@@ -341,10 +360,11 @@ bool CppepApp::init(const std::wstring& initial_dir, int nCmdShow, const std::ws
     int ww = (has_saved && saved.win_w >= 640) ? saved.win_w : 1280;
     int wh = (has_saved && saved.win_h >= 420) ? saved.win_h : 780;
 
+    std::wstring win_title = L"cppep " + app_version_wide();
     hwnd_ = CreateWindowExW(
         WS_EX_APPWINDOW | WS_EX_ACCEPTFILES,
         wc.lpszClassName,
-        L"cppep",
+        win_title.c_str(),
         WS_OVERLAPPEDWINDOW,
         wx, wy, ww, wh,
         nullptr, nullptr, hinst_, this);
@@ -2313,6 +2333,16 @@ void CppepApp::on_lbutton_up(float, float) {
 
 void CppepApp::on_rbutton_up(float x, float y) {
     HitTarget h = hit_test(x, y);
+    if (search_open_) {
+        if (h.kind == HitKind::SearchHitRow && h.index >= 0 && h.index < static_cast<int>(search_hits_.size())) {
+            search_selected_ = h.index;
+            POINT pt{ to_px(x), to_px(y) };
+            ClientToScreen(hwnd_, &pt);
+            show_search_hit_menu(pt, h.index);
+            invalidate();
+        }
+        return;
+    }
     if (h.kind == HitKind::PaneRow || h.kind == HitKind::PaneEmpty) {
         active_pane_ = h.pane_idx;
         int clicked_vrow = (h.kind == HitKind::PaneRow) ? h.index : -1;
@@ -2541,6 +2571,68 @@ void CppepApp::on_key_down(WPARAM vk) {
         ensure_row_visible(panes_[active_pane_], *t, next);
         if (preview_open_) refresh_quick_look_for_focus();
         invalidate();
+    }
+}
+
+void CppepApp::show_search_hit_menu(const POINT& screen_pt, int hit_idx) {
+    if (hit_idx < 0 || hit_idx >= static_cast<int>(search_hits_.size())) return;
+    const SearchHit hit = search_hits_[hit_idx];
+
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, CMD_SEARCH_OPEN, L"打开");
+    AppendMenuW(menu, MF_STRING, CMD_SEARCH_OPEN_PARENT, L"打开所在文件夹");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CMD_SEARCH_COPY_FULL_PATH, L"复制完整路径");
+    AppendMenuW(menu, MF_STRING, CMD_SEARCH_COPY_DIR_PATH, L"复制文件所在路径");
+    AppendMenuW(menu, MF_STRING, CMD_SEARCH_COPY_FILE, hit.is_dir ? L"复制文件夹" : L"复制文件");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CMD_SEARCH_REVEAL, L"在系统资源管理器中定位");
+    AppendMenuW(menu, MF_STRING, CMD_SEARCH_PROPS, L"属性");
+
+    // 暂时不让 Edit 失去焦点导致状态混乱；命令执行完仍保留搜索结果便于继续复制
+    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+
+    switch (cmd) {
+        case CMD_SEARCH_OPEN:
+            cancel_inline_edit();
+            search_open_ = false;
+            if (hit.is_dir) {
+                navigate_pane(active_pane_, hit.full_path, true, true);
+            } else {
+                navigate_pane(active_pane_, hit.parent_dir, true, true);
+                open_path_default(hwnd_, hit.full_path);
+            }
+            break;
+        case CMD_SEARCH_OPEN_PARENT:
+            cancel_inline_edit();
+            search_open_ = false;
+            pending_select_name_ = hit.name;
+            navigate_pane(active_pane_, hit.parent_dir, true, true);
+            break;
+        case CMD_SEARCH_COPY_FULL_PATH:
+            clipboard_set_text(hwnd_, hit.full_path);
+            show_toast(L"已复制完整路径");
+            break;
+        case CMD_SEARCH_COPY_DIR_PATH:
+            clipboard_set_text(hwnd_, hit.parent_dir);
+            show_toast(L"已复制文件所在路径");
+            break;
+        case CMD_SEARCH_COPY_FILE:
+            clipboard_set_files(hwnd_, { hit.full_path }, false);
+            show_toast(hit.is_dir ? L"已复制文件夹" : L"已复制文件");
+            break;
+        case CMD_SEARCH_REVEAL:
+            reveal_in_windows_explorer(hit.full_path);
+            break;
+        case CMD_SEARCH_PROPS:
+            open_properties_dialog(hwnd_, hit.full_path);
+            break;
+        default:
+            break;
+    }
+    if (search_open_ && edit_hwnd_) {
+        SetFocus(edit_hwnd_);
     }
 }
 
@@ -2856,7 +2948,11 @@ void CppepApp::render_sidebar(float h) {
     rt_->DrawLine(D2D1_POINT_2F{ 26.2f, 21.0f }, D2D1_POINT_2F{ 23.0f, 25.0f }, brush(hex_color(0xFFFFFF)), 1.5f);
     rt_->DrawLine(D2D1_POINT_2F{ 23.0f, 25.0f }, D2D1_POINT_2F{ 27.0f, 25.0f }, brush(hex_color(0xFFFFFF)), 1.5f);
     rt_->DrawLine(D2D1_POINT_2F{ 27.0f, 25.0f }, D2D1_POINT_2F{ 23.8f, 28.4f }, brush(hex_color(0xFFFFFF)), 1.5f);
-    draw_text_line(L"cppep", fmt_title_, mk_rect(44, 12, 130, 34), theme_.text_primary);
+    draw_text_line(L"cppep", fmt_title_, mk_rect(44, 12, 102, 34), theme_.text_primary);
+    // 版本号徽标（随 GitHub Release 标签自动注入）
+    D2D1_RECT_F ver_r = mk_rect(98, 15, 178, 32);
+    rt_->FillRoundedRectangle(mk_rrect(ver_r.left, ver_r.top, ver_r.right, ver_r.bottom, 4.0f), brush(theme_.accent_soft));
+    draw_text_line(app_version_wide(), fmt_ui_sm_, ver_r, theme_.text_accent, DWRITE_TEXT_ALIGNMENT_CENTER);
 
     // 新建标签按钮
     D2D1_RECT_F new_tab_r = mk_rect(kSidebarW - 38, 12, kSidebarW - 14, 34);
@@ -3525,7 +3621,7 @@ void CppepApp::render_search_palette(float w, float h) {
     if (search_busy_) {
         info = L"正在搜索...";
     } else if (search_query_.empty()) {
-        info = L"支持多关键字与 ext:cpp 过滤  ·  ↑/↓ 选择  ·  Enter 打开  ·  Esc 关闭";
+        info = L"支持多关键字与 ext:cpp 过滤  ·  ↑/↓ 选择  ·  Enter 打开  ·  右键复制路径  ·  Esc 关闭";
     } else {
         wchar_t buf[128];
         std::wstring eng = search_engine_label_.empty() ? L"" : (L"  ·  " + search_engine_label_);

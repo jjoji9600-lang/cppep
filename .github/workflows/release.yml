@@ -35,7 +35,8 @@ jobs:
           $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           g++ --version
           windres --version
-          pwsh -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
+          $ver = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "dev-${{ github.sha }}".Substring(0, 11) }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test -Version $ver
 
       - name: Verify zero third-party DLL dependencies
         run: |

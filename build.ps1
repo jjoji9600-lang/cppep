@@ -3,7 +3,8 @@
 param(
     [switch]$Debug,
     [switch]$Test,
-    [string]$OutName = "cppep.exe"
+    [string]$OutName = "cppep.exe",
+    [string]$Version = "v1.1.3"
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,9 +12,15 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BuildDir = Join-Path $Root "build"
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
+# 生成编译期版本头文件（零命令行引号转义风险，兼容本地与 GitHub Actions）
+$VerHeader = Join-Path $BuildDir "version.h"
+$SafeVer = $Version -replace '["\\]', ''
+[System.IO.File]::WriteAllText($VerHeader, "#pragma once`n#define CPPEP_VERSION `"$SafeVer`"`n", (New-Object System.Text.UTF8Encoding($false)))
+
 $CommonFlags = @(
     "-std=c++20",
     "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-D_WIN32_WINNT=0x0A00",
+    "-I$BuildDir",
     "-Wall", "-Wextra", "-Wno-missing-field-initializers"
 )
 if ($Debug) {
