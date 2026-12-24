@@ -69,7 +69,7 @@ struct TreeExpandedPayload {
 
 struct DirChangedPayload {
     int pane_idx;
-    std::wstring path;
+    DirChangeEvent ev;
 };
 
 struct FolderSizeUpdate {
@@ -741,12 +741,12 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 tab->folder_count = p->result.folder_count;
                 tab->file_count = p->result.file_count;
                 tab->total_size = p->result.total_size;
-                // 应用已有文件夹大小缓存
+                // 应用已有文件夹大小缓存（仅当目录 mtime 未变化时命中，外部改动后自动失效重算）
                 for (auto& e : tab->entries) {
                     if (e.is_dir) {
-                        auto cit = folder_size_cache_.find(to_lower_copy(join_path(tab->path, e.name)));
-                        if (cit != folder_size_cache_.end()) {
-                            e.size = cit->second;
+                        uint64_t cached_bytes = 0;
+                        if (folder_size_cache_.lookup(entry_full_path(tab->path, e), e.mtime, cached_bytes)) {
+                            e.size = cached_bytes;
                             e.folder_size_ready = true;
                         }
                     }
@@ -819,17 +819,31 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             bool any_changed = false;
             for (const auto& u : p->updates) {
                 std::wstring key = to_lower_copy(u.full_path);
-                if (folder_size_cache_.size() > 8192) folder_size_cache_.clear();
-                folder_size_cache_[key] = u.bytes;
+                uint64_t entry_mtime = 0;
+                bool matched = false;
                 for (auto& e : tab->entries) {
-                    if (e.is_dir && to_lower_copy(join_path(tab->path, e.name)) == key) {
+                    if (e.is_dir && to_lower_copy(entry_full_path(tab->path, e)) == key) {
                         e.size = u.bytes;
                         e.folder_size_ready = true;
                         e.folder_size_pending = false;
-                        if (u.bytes > tab->max_item_size) tab->max_item_size = u.bytes;
+                        entry_mtime = e.mtime;
+                        matched = true;
                         any_changed = true;
                         break;
                     }
+                }
+                if (matched) {
+                    folder_size_cache_.put(u.full_path, u.bytes, entry_mtime);
+                }
+            }
+            if (any_changed) {
+                // 重新计算最大项体积，确保文件夹变小后占比条也同步收缩
+                tab->recompute_max_size();
+                // 同步更新目录快照缓存，避免后退/前进读到旧体积
+                std::wstring ck = to_lower_copy(tab->path) + (show_hidden_ ? L"|1" : L"|0");
+                auto dit = dir_cache_.find(ck);
+                if (dit != dir_cache_.end()) {
+                    dit->second.entries = tab->entries;
                 }
             }
             if (p->finished) {
@@ -847,10 +861,18 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_DIR_CHANGED: {
             std::unique_ptr<DirChangedPayload> p(reinterpret_cast<DirChangedPayload*>(lp));
             if (!p || p->pane_idx < 0 || p->pane_idx > 1) return 0;
-            if (auto* t = panes_[p->pane_idx].current()) {
-                if (to_lower_copy(t->path) == to_lower_copy(p->path)) {
-                    navigate_pane(p->pane_idx, t->path, false, true);
+            auto* t = panes_[p->pane_idx].current();
+            if (!t || to_lower_copy(t->path) != to_lower_copy(p->ev.watched_path)) return 0;
+
+            if (p->ev.root_changed) {
+                invalidate_caches_for_path(p->ev.watched_path);
+                navigate_pane(p->pane_idx, t->path, false, true);
+            } else if (!p->ev.changed_subdirs.empty()) {
+                for (const auto& sub : p->ev.changed_subdirs) {
+                    invalidate_caches_for_path(sub);
                 }
+                // 仅重算发生内部变动的子文件夹体积，不重载整列表、不丢选中项
+                recalc_specific_subdirs(p->pane_idx, p->ev.changed_subdirs);
             }
             return 0;
         }
@@ -1067,10 +1089,15 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 show_toast(st->summary + L" 已完成");
                 SetTimer(hwnd_, kOpsHideTimerId, 2000, nullptr);
             }
+            // 精准失效本次操作涉及的所有源/目标路径及其祖先目录的体积与快照缓存
+            for (const auto& ap : st->affected_paths) {
+                invalidate_caches_for_path(ap);
+            }
             refresh_active_pane();
             if (dual_pane_) {
                 int other = 1 - active_pane_;
                 if (auto* ot = panes_[other].current()) {
+                    invalidate_caches_for_path(ot->path);
                     navigate_pane(other, ot->path, false, true);
                 }
             }
@@ -1180,8 +1207,8 @@ void CppepApp::navigate_pane(int pane_idx, const std::wstring& raw_path, bool re
     DirWatcher& watcher = (pane_idx == 0) ? watcher_left_ : watcher_right_;
     if (to_lower_copy(pane.watched_path) != to_lower_copy(path)) {
         pane.watched_path = path;
-        watcher.watch(path, [hwnd, pane_idx](const std::wstring& changed_path) {
-            auto* payload = new DirChangedPayload{ pane_idx, changed_path };
+        watcher.watch(path, [hwnd, pane_idx](const DirChangeEvent& ev) {
+            auto* payload = new DirChangedPayload{ pane_idx, ev };
             PostMessageW(hwnd, WM_APP_DIR_CHANGED, 0, reinterpret_cast<LPARAM>(payload));
         });
     }
@@ -1213,8 +1240,8 @@ void CppepApp::start_watch_active() {
         int pidx = active_pane_;
         if (to_lower_copy(panes_[pidx].watched_path) != to_lower_copy(t->path)) {
             panes_[pidx].watched_path = t->path;
-            w.watch(t->path, [hwnd, pidx](const std::wstring& p) {
-                PostMessageW(hwnd, WM_APP_DIR_CHANGED, 0, reinterpret_cast<LPARAM>(new DirChangedPayload{ pidx, p }));
+            w.watch(t->path, [hwnd, pidx](const DirChangeEvent& ev) {
+                PostMessageW(hwnd, WM_APP_DIR_CHANGED, 0, reinterpret_cast<LPARAM>(new DirChangedPayload{ pidx, ev }));
             });
         }
     }
@@ -1222,6 +1249,8 @@ void CppepApp::start_watch_active() {
 
 void CppepApp::refresh_active_pane() {
     if (auto* t = panes_[active_pane_].current()) {
+        // 手动刷新（F5/刷新按钮）强制清除当前目录及祖先/子孙的体积与快照缓存
+        invalidate_caches_for_path(t->path);
         navigate_pane(active_pane_, t->path, false, true);
     }
 }
@@ -1315,6 +1344,83 @@ void CppepApp::toggle_folder_sizes() {
     invalidate();
 }
 
+void CppepApp::invalidate_caches_for_path(const std::wstring& raw_path) {
+    if (raw_path.empty()) return;
+    folder_size_cache_.invalidate_path_and_ancestors(raw_path);
+
+    // 同步清理 dir_cache_ 中该路径及其子孙、祖先的快照，避免前进/后退读到旧体积
+    std::wstring norm = normalize_path(raw_path);
+    std::wstring lower = to_lower_copy(norm);
+    std::wstring prefix = lower;
+    if (!prefix.empty() && prefix.back() != L'\\') prefix.push_back(L'\\');
+
+    for (auto it = dir_cache_.begin(); it != dir_cache_.end(); ) {
+        size_t sep = it->first.find(L'|');
+        std::wstring dpath = (sep == std::wstring::npos) ? it->first : it->first.substr(0, sep);
+        if (dpath == lower || (dpath.size() > prefix.size() && dpath.compare(0, prefix.size(), prefix) == 0)) {
+            dir_cache_lru_.erase(it->second.lru_it);
+            it = dir_cache_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    std::wstring cur = norm;
+    for (int depth = 0; depth < 64; ++depth) {
+        std::wstring cl = to_lower_copy(cur);
+        for (const wchar_t* suf : { L"|0", L"|1" }) {
+            auto dit = dir_cache_.find(cl + suf);
+            if (dit != dir_cache_.end()) {
+                dir_cache_lru_.erase(dit->second.lru_it);
+                dir_cache_.erase(dit);
+            }
+        }
+        std::wstring p = parent_path(cur);
+        if (to_lower_copy(p) == cl) break;
+        cur = p;
+    }
+}
+
+void CppepApp::recalc_specific_subdirs(int pane_idx, const std::vector<std::wstring>& subdirs) {
+    if (!folder_sizes_enabled_ || pane_idx < 0 || pane_idx > 1 || subdirs.empty()) return;
+    TabState* tab = panes_[pane_idx].current();
+    if (!tab) return;
+
+    std::vector<std::wstring> matched_dirs;
+    for (const auto& sub : subdirs) {
+        std::wstring sub_low = to_lower_copy(normalize_path(sub));
+        for (auto& e : tab->entries) {
+            if (!e.is_dir || e.is_symlink) continue;
+            std::wstring full = entry_full_path(tab->path, e);
+            if (to_lower_copy(full) == sub_low) {
+                e.folder_size_pending = true;
+                matched_dirs.push_back(std::move(full));
+                break;
+            }
+        }
+    }
+    if (matched_dirs.empty()) return;
+
+    // 复用当前 folder_size_gen_，不递增以免误杀正在计算的其它文件夹
+    uint64_t my_gen = folder_size_gen_[pane_idx].load(std::memory_order_relaxed);
+    uint64_t tab_id = tab->id;
+    HWND hwnd = hwnd_;
+    pool_.enqueue([this, hwnd, pane_idx, tab_id, my_gen, matched_dirs = std::move(matched_dirs)]() {
+        std::vector<FolderSizeUpdate> updates;
+        updates.reserve(matched_dirs.size());
+        for (const auto& dir : matched_dirs) {
+            if (folder_size_gen_[pane_idx].load(std::memory_order_relaxed) != my_gen) return;
+            bool cancelled = false;
+            uint64_t bytes = compute_folder_size_fast(dir, &folder_size_gen_[pane_idx], my_gen, cancelled);
+            if (cancelled) return;
+            updates.push_back({ dir, bytes });
+        }
+        auto* payload = new FolderSizePayload{ pane_idx, tab_id, my_gen, std::move(updates), true };
+        PostMessageW(hwnd, WM_APP_FOLDER_SIZE, 0, reinterpret_cast<LPARAM>(payload));
+    });
+    invalidate();
+}
+
 void CppepApp::async_compute_folder_sizes(int pane_idx, uint64_t tab_id) {
     if (!folder_sizes_enabled_ || pane_idx < 0 || pane_idx > 1) return;
     TabState* tab = nullptr;
@@ -1326,13 +1432,14 @@ void CppepApp::async_compute_folder_sizes(int pane_idx, uint64_t tab_id) {
     std::vector<std::wstring> folders;
     for (auto& e : tab->entries) {
         if (!e.is_dir || e.is_symlink) continue;
-        std::wstring full = join_path(tab->path, e.name);
-        auto cit = folder_size_cache_.find(to_lower_copy(full));
-        if (cit != folder_size_cache_.end()) {
-            e.size = cit->second;
+        std::wstring full = entry_full_path(tab->path, e);
+        uint64_t cached_bytes = 0;
+        if (folder_size_cache_.lookup(full, e.mtime, cached_bytes)) {
+            e.size = cached_bytes;
             e.folder_size_ready = true;
             e.folder_size_pending = false;
         } else {
+            e.folder_size_ready = false;
             e.folder_size_pending = true;
             folders.push_back(std::move(full));
         }
@@ -1721,6 +1828,8 @@ void CppepApp::start_copy_or_move_op(const std::vector<std::wstring>& sources, c
         done_st->done = true;
         done_st->cancelled = cancel->load(std::memory_order_relaxed);
         done_st->failed = !ok && !done_st->cancelled;
+        done_st->affected_paths = sources;
+        done_st->affected_paths.push_back(dest_dir);
         PostMessageW(hwnd, WM_APP_OP_DONE, 0, reinterpret_cast<LPARAM>(done_st));
     });
     invalidate();
@@ -1762,6 +1871,7 @@ void CppepApp::start_delete_op(const std::vector<std::wstring>& targets, bool to
         done_st->done = true;
         done_st->cancelled = cancel->load(std::memory_order_relaxed);
         done_st->failed = !ok && !done_st->cancelled;
+        done_st->affected_paths = targets;
         PostMessageW(hwnd, WM_APP_OP_DONE, 0, reinterpret_cast<LPARAM>(done_st));
     });
     invalidate();
@@ -1881,6 +1991,8 @@ void CppepApp::commit_inline_edit() {
         std::wstring new_path, err;
         if (!text.empty()) {
             if (execute_rename(target, text, new_path, err)) {
+                invalidate_caches_for_path(target);
+                invalidate_caches_for_path(new_path);
                 refresh_active_pane();
                 show_toast(L"已重命名为 " + text);
             } else {
@@ -1892,6 +2004,7 @@ void CppepApp::commit_inline_edit() {
             std::wstring created, err;
             std::wstring nm = text.empty() ? L"新建文件夹" : text;
             if (execute_create_folder(t->path, nm, created, err)) {
+                invalidate_caches_for_path(created);
                 refresh_active_pane();
                 show_toast(L"已创建文件夹 " + path_leaf_name(created));
             } else {
@@ -1903,6 +2016,7 @@ void CppepApp::commit_inline_edit() {
             std::wstring created, err;
             std::wstring nm = text.empty() ? L"新建文件.txt" : text;
             if (execute_create_file(t->path, nm, created, err)) {
+                invalidate_caches_for_path(created);
                 refresh_active_pane();
                 show_toast(L"已创建文件 " + path_leaf_name(created));
             } else {
@@ -2057,6 +2171,9 @@ void CppepApp::on_mouse_move(float x, float y) {
                 if (!paths.empty()) {
                     DWORD eff = start_external_file_drag(paths);
                     if (eff == DROPEFFECT_MOVE) {
+                        for (const auto& mp : paths) {
+                            invalidate_caches_for_path(mp);
+                        }
                         refresh_active_pane();
                     }
                     return;

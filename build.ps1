@@ -4,7 +4,7 @@ param(
     [switch]$Debug,
     [switch]$Test,
     [string]$OutName = "cppep.exe",
-    [string]$Version = "v1.1.4"
+    [string]$Version = "v1.1.5"
 )
 
 $ErrorActionPreference = "Stop"

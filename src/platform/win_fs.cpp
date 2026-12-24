@@ -931,6 +931,9 @@ void DirWatcher::worker_proc(std::wstring path, Callback cb, HANDLE stop_event) 
 
     alignas(DWORD) uint8_t buffer[16384];
     DWORD bytes = 0;
+    std::wstring norm_root = normalize_path(path);
+    // 盘符根目录（如 C:\）不递归监听子树，避免系统目录事件风暴；普通目录开启子树监听
+    BOOL watch_subtree = (norm_root.size() > 3) ? TRUE : FALSE;
 
     while (true) {
         ResetEvent(io_event);
@@ -938,7 +941,7 @@ void DirWatcher::worker_proc(std::wstring path, Callback cb, HANDLE stop_event) 
         ov.hEvent = io_event;
 
         BOOL ok = ReadDirectoryChangesW(
-            hDir, buffer, sizeof(buffer), FALSE,
+            hDir, buffer, sizeof(buffer), watch_subtree,
             FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
                 FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
             &bytes, &ov, nullptr);
@@ -954,11 +957,48 @@ void DirWatcher::worker_proc(std::wstring path, Callback cb, HANDLE stop_event) 
         }
         if (wr == WAIT_OBJECT_0 + 1) {
             DWORD transferred = 0;
-            if (GetOverlappedResult(hDir, &ov, &transferred, FALSE) && transferred > 0) {
-                // 轻量防抖：连续变更合并通知，避免拷贝海量文件时刷新风暴
-                DWORD debounce = WaitForSingleObject(stop_event, 120);
-                if (debounce == WAIT_OBJECT_0) break;
-                if (cb) cb(path);
+            if (GetOverlappedResult(hDir, &ov, &transferred, FALSE)) {
+                DirChangeEvent ev;
+                ev.watched_path = norm_root;
+
+                if (transferred == 0) {
+                    // 内核缓冲溢出，保守视为根目录发生变动
+                    ev.root_changed = true;
+                } else {
+                    DWORD offset = 0;
+                    while (offset + sizeof(FILE_NOTIFY_INFORMATION) <= transferred) {
+                        auto* fni = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(buffer + offset);
+                        size_t name_chars = fni->FileNameLength / sizeof(wchar_t);
+                        std::wstring rel(fni->FileName, name_chars);
+                        size_t sep = rel.find_first_of(L"\\/");
+                        if (sep == std::wstring::npos) {
+                            ev.root_changed = true;
+                        } else {
+                            std::wstring sub = rel.substr(0, sep);
+                            if (!sub.empty()) {
+                                std::wstring sub_full = join_path(norm_root, sub);
+                                std::wstring sub_low = to_lower_copy(sub_full);
+                                bool exists = false;
+                                for (const auto& existing : ev.changed_subdirs) {
+                                    if (to_lower_copy(existing) == sub_low) {
+                                        exists = true;
+                                        break;
+                                    }
+                                }
+                                if (!exists) ev.changed_subdirs.push_back(std::move(sub_full));
+                            }
+                        }
+                        if (fni->NextEntryOffset == 0) break;
+                        offset += fni->NextEntryOffset;
+                    }
+                }
+
+                if (ev.root_changed || !ev.changed_subdirs.empty()) {
+                    // 轻量防抖：连续变更合并通知，避免拷贝海量文件时刷新风暴
+                    DWORD debounce = WaitForSingleObject(stop_event, 150);
+                    if (debounce == WAIT_OBJECT_0) break;
+                    if (cb) cb(ev);
+                }
             }
         } else {
             CancelIo(hDir);

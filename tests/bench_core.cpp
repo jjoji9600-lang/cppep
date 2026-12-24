@@ -1,4 +1,5 @@
 #include "../src/core/format.h"
+#include "../src/core/folder_size_cache.h"
 #include "../src/core/settings.h"
 #include "../src/platform/win_fs.h"
 #include "../src/platform/search_index.h"
@@ -200,6 +201,103 @@ int main() {
         check(format_wt_dir_arg(L"C:\\") == L"-d \"C:\\\\\"", "format_wt_dir_arg drive root C:\\");
         check(format_wt_dir_arg(L"D:\\My Docs\\sub") == L"-d \"D:\\My Docs\\sub\"", "format_wt_dir_arg spaced path");
         check(escape_ps_single_quoted(L"D:\\Bob's [Dir]") == L"D:\\Bob''s [Dir]", "escape_ps_single_quoted");
+    }
+
+    // 11. FolderSizeCache 回归测试（mtime 校验、深层删文件祖先级联失效、子孙清除、盘符根安全）
+    {
+        FolderSizeCache cache;
+        uint64_t out = 0;
+
+        cache.put(L"D:\\Work", 5000, 10);
+        cache.put(L"D:\\Work\\A", 1024, 100);
+        cache.put(L"D:\\Work\\A\\sub", 512, 10);
+        cache.put(L"D:\\Other", 999, 10);
+
+        check(cache.lookup(L"d:/work/a/", 100, out) && out == 1024, "FolderSizeCache hit normalized path");
+        check(!cache.lookup(L"D:\\Work\\A", 200, out), "FolderSizeCache miss on mtime change");
+
+        cache.invalidate_path_and_ancestors(L"D:\\Work\\A\\sub\\big.bin");
+        check(!cache.lookup(L"D:\\Work\\A\\sub", 10, out), "FolderSizeCache invalidated parent subdir");
+        check(!cache.lookup(L"D:\\Work\\A", 100, out), "FolderSizeCache invalidated grandparent");
+        check(!cache.lookup(L"D:\\Work", 10, out), "FolderSizeCache invalidated ancestor");
+        check(cache.lookup(L"D:\\Other", 10, out) && out == 999, "FolderSizeCache kept unrelated sibling");
+
+        cache.put(L"D:\\Work", 5000, 10);
+        cache.put(L"D:\\Work\\Child", 256, 10);
+        cache.invalidate_path_and_ancestors(L"D:\\Work");
+        check(!cache.lookup(L"D:\\Work", 10, out) && !cache.lookup(L"D:\\Work\\Child", 10, out),
+              "FolderSizeCache invalidated self and descendants");
+
+        cache.put(L"D:\\", 9000, 1);
+        cache.put(L"D:\\Work\\RootTest", 123, 1);
+        cache.invalidate_path_and_ancestors(L"D:\\");
+        check(!cache.lookup(L"D:\\", 1, out) && !cache.lookup(L"D:\\Work\\RootTest", 1, out),
+              "FolderSizeCache drive root invalidation handles single trailing backslash");
+    }
+
+    // 12. 端到端回归测试：子目录删文件后体积归零 + DirWatcher 子目录变更实时回调
+    {
+        CreateDirectoryW(build_dir.c_str(), nullptr);
+        std::wstring base = join_path(build_dir, L"_selftest_watch");
+        std::wstring child = join_path(base, L"child");
+        std::wstring data_file = join_path(child, L"data.bin");
+        std::wstring err;
+        std::atomic<bool> cancel{ false };
+        execute_delete({ base }, false, cancel, nullptr, err);
+        CreateDirectoryW(base.c_str(), nullptr);
+        CreateDirectoryW(child.c_str(), nullptr);
+
+        HANDLE hf = CreateFileW(data_file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(hf != INVALID_HANDLE_VALUE, "watch test create data.bin");
+        const char payload[1024] = "cppep-folder-size-regression";
+        DWORD wr = 0;
+        WriteFile(hf, payload, sizeof(payload), &wr, nullptr);
+        CloseHandle(hf);
+
+        bool c1 = false, c2 = false;
+        std::atomic<uint64_t> g{ 1 };
+        uint64_t before_sz = compute_folder_size_fast(child, &g, 1, c1);
+        check(!c1 && before_sz == 1024, "compute_folder_size_fast reflects 1024 B file");
+
+        std::mutex ev_mtx;
+        bool got_event = false;
+        bool matched_child = false;
+        DirWatcher watcher;
+        watcher.watch(base, [&](const DirChangeEvent& ev) {
+            std::lock_guard<std::mutex> lk(ev_mtx);
+            got_event = true;
+            if (ev.root_changed) {
+                matched_child = true;
+            }
+            std::wstring want = to_lower_copy(normalize_path(child));
+            for (const auto& s : ev.changed_subdirs) {
+                if (to_lower_copy(normalize_path(s)) == want) {
+                    matched_child = true;
+                    break;
+                }
+            }
+        });
+        Sleep(80); // 确保 ReadDirectoryChangesW 已挂起监听
+
+        check(execute_delete({ data_file }, false, cancel, nullptr, err), "delete nested data.bin");
+
+        for (int i = 0; i < 40; ++i) {
+            {
+                std::lock_guard<std::mutex> lk(ev_mtx);
+                if (got_event && matched_child) break;
+            }
+            Sleep(50);
+        }
+        watcher.stop();
+
+        {
+            std::lock_guard<std::mutex> lk(ev_mtx);
+            check(got_event && matched_child, "DirWatcher detected nested subdir deletion");
+        }
+
+        uint64_t after_sz = compute_folder_size_fast(child, &g, 1, c2);
+        check(!c2 && after_sz == 0, "compute_folder_size_fast drops to 0 after deletion");
+        check(execute_delete({ base }, false, cancel, nullptr, err), "watch test cleanup");
     }
 
     std::printf("=== 全部通过: %d 项检查 ===\n", g_passed);

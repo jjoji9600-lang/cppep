@@ -103,10 +103,17 @@ bool execute_rename(const std::wstring& full_path,
 // 为重名文件生成唯一名称，例如 "file (2).txt"
 std::wstring make_unique_dest_path(const std::wstring& dest_dir, const std::wstring& base_name, bool is_dir);
 
+// 目录变更事件（区分根目录直接子项变动与子文件夹内部变动）
+struct DirChangeEvent {
+    std::wstring watched_path;
+    bool root_changed = false;                 // 直接子项发生增删改重命名（或缓冲溢出）
+    std::vector<std::wstring> changed_subdirs; // 发生内部变动的直接子文件夹完整路径（去重）
+};
+
 // 目录变更监听器：后台 Overlapped ReadDirectoryChangesW，切换目录时瞬间停表不泄漏线程
 class DirWatcher {
 public:
-    using Callback = std::function<void(const std::wstring& watched_path)>;
+    using Callback = std::function<void(const DirChangeEvent& ev)>;
 
     DirWatcher();
     ~DirWatcher();

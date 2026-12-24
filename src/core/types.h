@@ -130,6 +130,7 @@ struct OpTaskStatus {
     bool done = false;
     bool failed = false;
     bool cancelled = false;
+    std::vector<std::wstring> affected_paths; // 操作涉及的源/目标路径，用于完成后精准失效目录体积缓存
 };
 
 // 递归/MFT 搜索命中项

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/types.h"
+#include "../core/folder_size_cache.h"
 #include "../core/settings.h"
 #include "../core/thread_pool.h"
 #include "../platform/win_fs.h"
@@ -149,6 +150,8 @@ private:
     void async_load_drives();
     void async_sort_tab(int pane_idx, uint64_t tab_id);
     void async_compute_folder_sizes(int pane_idx, uint64_t tab_id);
+    void invalidate_caches_for_path(const std::wstring& path);
+    void recalc_specific_subdirs(int pane_idx, const std::vector<std::wstring>& subdirs);
     void toggle_tree_expand(int pane_idx, int vrow);
     void apply_workspace(int ws_idx);
     void persist_session();
@@ -302,7 +305,7 @@ private:
     bool folder_sizes_enabled_ = true;       // 默认开启后台非阻塞文件夹大小计算
     float grid_card_target_w_ = 146.0f;      // Ctrl+滚轮缩放网格卡片宽度（96~256）
     std::atomic<uint64_t> folder_size_gen_[2];
-    std::unordered_map<std::wstring, uint64_t> folder_size_cache_;
+    FolderSizeCache folder_size_cache_;
 
     // 目录快照 LRU 缓存（前进/后退/重访 0ms 秒开，后台静默核验）
     struct DirCacheEntry {
