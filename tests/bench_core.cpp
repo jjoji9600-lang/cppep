@@ -176,6 +176,27 @@ int main() {
         DeleteFileW(get_settings_path().c_str());
     }
 
+    // 10. 启动参数解析测试（/select 定位 + 虚拟壳路径回退）
+    {
+        auto t1 = parse_launch_arg(L"/select,\"D:\\My Downloads\\report final.pdf\"");
+        check(!t1.delegate_to_explorer && t1.dir_to_open == L"D:\\My Downloads" && t1.select_filename == L"report final.pdf",
+              "parse_launch_arg /select quoted spaced path");
+
+        auto t2 = parse_launch_arg(L"/select:C:\\Windows\\notepad.exe");
+        check(!t2.delegate_to_explorer && t2.dir_to_open == L"C:\\Windows" && t2.select_filename == L"notepad.exe",
+              "parse_launch_arg /select: colon syntax");
+
+        auto t3 = parse_launch_arg(L"::{645FF040-5081-101B-9F08-00AA002F954E}");
+        check(t3.delegate_to_explorer, "parse_launch_arg virtual CLSID delegates to explorer");
+
+        auto t4 = parse_launch_arg(L"shell:RecycleBinFolder");
+        check(t4.delegate_to_explorer, "parse_launch_arg shell: URI delegates to explorer");
+
+        auto t5 = parse_launch_arg(L"\"D:\\Projects\\cppep\\\"");
+        check(!t5.delegate_to_explorer && t5.dir_to_open == L"D:\\Projects\\cppep" && t5.select_filename.empty(),
+              "parse_launch_arg plain quoted folder");
+    }
+
     std::printf("=== 全部通过: %d 项检查 ===\n", g_passed);
     return 0;
 }

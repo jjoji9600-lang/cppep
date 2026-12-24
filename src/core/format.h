@@ -194,6 +194,64 @@ inline std::wstring path_leaf_name(const std::wstring& path) {
     return p.substr(pos + 1);
 }
 
+// 启动命令行参数解析结果（支持 /select,path、虚拟 shell 路径回退与普通路径）
+struct LaunchTarget {
+    std::wstring dir_to_open;          // 要在 cppep 中打开的目录
+    std::wstring select_filename;      // 打开后自动高亮定位的文件/目录名
+    bool delegate_to_explorer = false; // 遇到 ::{CLSID} / shell:... 虚拟路径时转交 explorer.exe
+    std::wstring raw_arg;
+};
+
+inline bool is_virtual_shell_path(const std::wstring& s) {
+    if (s.empty()) return false;
+    if (s.rfind(L"::{", 0) == 0) return true;
+    std::wstring low = to_lower_copy(s);
+    return low.rfind(L"shell:", 0) == 0;
+}
+
+// 解析来自命令行、浏览器「在文件夹中显示」或注册表的启动参数
+inline LaunchTarget parse_launch_arg(const std::wstring& raw_input) {
+    LaunchTarget out;
+    out.raw_arg = raw_input;
+    std::wstring s = raw_input;
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'\t')) s.erase(s.begin());
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
+    if (s.size() >= 2 && s.front() == L'\"' && s.back() == L'\"') {
+        s = s.substr(1, s.size() - 2);
+    }
+    if (s.empty()) return out;
+
+    // 虚拟路径（控制面板 / 回收站 / 此电脑等）安全转交原生 explorer.exe
+    if (is_virtual_shell_path(s)) {
+        out.delegate_to_explorer = true;
+        return out;
+    }
+
+    // 处理 /select,<path> 或 /select:<path>（浏览器「在文件夹中显示」常用参数）
+    std::wstring low = to_lower_copy(s);
+    if (low.rfind(L"/select,", 0) == 0 || low.rfind(L"/select:", 0) == 0) {
+        std::wstring target = s.substr(8);
+        while (!target.empty() && (target.front() == L' ' || target.front() == L'\t')) target.erase(target.begin());
+        if (target.size() >= 2 && target.front() == L'\"' && target.back() == L'\"') {
+            target = target.substr(1, target.size() - 2);
+        }
+        if (is_virtual_shell_path(target)) {
+            out.delegate_to_explorer = true;
+            return out;
+        }
+        target = normalize_path(target);
+        out.dir_to_open = parent_path(target);
+        std::wstring leaf = path_leaf_name(target);
+        if (leaf != target) {
+            out.select_filename = leaf;
+        }
+        return out;
+    }
+
+    out.dir_to_open = normalize_path(s);
+    return out;
+}
+
 // 根据小写扩展名判定文件类别与可读类型名
 inline FileCategory classify_extension(const std::wstring& ext, bool is_dir, std::wstring& type_label) {
     if (is_dir) {

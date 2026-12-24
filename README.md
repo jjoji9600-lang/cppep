@@ -80,6 +80,23 @@
 - **`cppep_shell_host.exe`**：按需启动、用完即退的辅助进程，仅在你点击右键菜单中的 **「系统右键菜单 (隔离进程)...」** 时被拉起，用来单独加载第三方 Windows Shell 扩展（如网盘、压缩软件、Git 插件等）。即使某个坏扩展卡死或崩溃，主窗口 `cppep.exe` 依然不受影响。
 - 若单独只放置 `cppep.exe` 也能正常使用，仅无法调用隔离的系统第三方右键菜单。
 
+### 设为默认文件夹 / `Win+E` 管理器（可选，一键可还原）
+
+`cppep.exe` 已支持 `/select,"文件路径"` 参数（自动打开父目录并高亮选中文件），遇到控制面板/回收站/`::{CLSID}`/`shell:` 等虚拟路径会自动回退给原生 `explorer.exe`。附带纯 `HKCU` 注册表脚本（无需管理员权限，自动备份旧值，不影响桌面和任务栏）：
+
+```powershell
+# 启用 cppep 接管双击文件夹 / 驱动器 / Win+E
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\default-explorer.ps1 -Enable
+
+# 查看当前状态
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\default-explorer.ps1 -Status
+
+# 一键无损还原 Windows 默认 explorer.exe
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\default-explorer.ps1 -Restore
+```
+
+> 说明：个别硬编码直接调用 `C:\Windows\explorer.exe /select,...` 的软件（包括部分浏览器行为）仍会打开系统资源管理器，这是 Windows 应用侧的硬编码限制。
+
 ### 从源码构建
 
 环境要求：Windows 10/11 + MinGW-w64 (`g++` 13+ 与 `windres`)，**无需 CMake 或任何第三方库**。
@@ -125,6 +142,18 @@ They work as a **main process + isolated helper process** pair — keep both fil
 - **`cppep.exe`**: The main file explorer window handling browsing, GPU rendering, async folder sizes, search, Quick Look, tabs, and drag-and-drop.
 - **`cppep_shell_host.exe`**: A tiny on-demand helper launched only when you choose **"系统右键菜单 (隔离进程)..."** (isolated system context menu). It hosts third-party Windows shell extensions (`IContextMenu2/3`) in a separate process and exits right after you pick an action or dismiss the menu — so a buggy or frozen extension can never hang or crash `cppep.exe`.
 - Running `cppep.exe` alone still works for everyday browsing; only the isolated third-party shell menu will be unavailable.
+
+### Set as Default Folder / `Win+E` Handler (Optional & Reversible)
+
+`cppep.exe` supports `/select,"<file>"` (automatically opens the parent folder and selects the target file) and transparently delegates virtual shell URIs (`::{CLSID}`, `shell:`) back to Windows `explorer.exe`. A per-user (`HKCU`) helper script is included — no admin rights needed, backs up existing values first, and never replaces system `explorer.exe`:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\default-explorer.ps1 -Enable
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\default-explorer.ps1 -Status
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\default-explorer.ps1 -Restore
+```
+
+> Note: Apps that hardcode invoking `C:\Windows\explorer.exe /select,...` directly will still launch File Explorer.
 
 ### Build & Test
 

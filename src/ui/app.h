@@ -102,8 +102,8 @@ public:
     CppepApp(const CppepApp&) = delete;
     CppepApp& operator=(const CppepApp&) = delete;
 
-    // 初始化窗口与 Direct2D，若 initial_dir 非空则直接打开
-    bool init(const std::wstring& initial_dir, int nCmdShow);
+    // 初始化窗口与 Direct2D，若 initial_dir 非空则直接打开；支持 select_name 自动高亮定位
+    bool init(const std::wstring& initial_dir, int nCmdShow, const std::wstring& select_name = L"");
 
     // 运行消息循环
     int run();
@@ -272,6 +272,9 @@ private:
     float drag_start_x_ = 0.0f;
     float drag_start_y_ = 0.0f;
     int drag_pane_idx_ = 0;
+
+    // 待自动定位高亮的文件名（来自 /select,<path> 启动参数）
+    std::wstring pending_select_name_;
 
     // 工作区列表
     std::vector<SavedWorkspace> workspaces_;

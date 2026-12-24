@@ -271,7 +271,8 @@ ID2D1SolidColorBrush* CppepApp::brush(const D2D1_COLOR_F& c) {
 // 窗口初始化与消息循环
 // ============================================================================
 
-bool CppepApp::init(const std::wstring& initial_dir, int nCmdShow) {
+bool CppepApp::init(const std::wstring& initial_dir, int nCmdShow, const std::wstring& select_name) {
+    pending_select_name_ = select_name;
     // 启用 Per-Monitor DPI v2 感知
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -715,6 +716,20 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 tab->focus_visible_row = tab->visible_indices.empty() ? -1 : 0;
                 tab->anchor_visible_row = tab->focus_visible_row;
+
+                // 若由 /select,<path> 浏览器「在文件夹中显示」唤起，自动选中并滚动定位目标文件
+                if (p->pane_idx == 0 && !pending_select_name_.empty()) {
+                    std::wstring want = to_lower_copy(pending_select_name_);
+                    for (int vi = 0; vi < static_cast<int>(tab->visible_indices.size()); ++vi) {
+                        const auto& cand = tab->entries[tab->visible_indices[vi]];
+                        if (to_lower_copy(cand.name) == want) {
+                            tab->select_single_visible(vi);
+                            ensure_row_visible(pane, *tab, vi);
+                            pending_select_name_.clear();
+                            break;
+                        }
+                    }
+                }
 
                 // 若开启异步文件夹大小计算，立即启动低阻塞后台统计
                 if (folder_sizes_enabled_) {

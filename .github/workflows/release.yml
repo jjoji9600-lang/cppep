@@ -58,6 +58,8 @@ jobs:
           $stage = Join-Path $PWD "build\_release_stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item ".\build\cppep.exe", ".\build\cppep_shell_host.exe", ".\LICENSE", ".\README.md" -Destination $stage
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "scripts") | Out-Null
+          Copy-Item ".\scripts\default-explorer.ps1" -Destination (Join-Path $stage "scripts")
           $zipPath = Join-Path $PWD "build\$zipName"
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
           Remove-Item $stage -Recurse -Force
