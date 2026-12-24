@@ -1,0 +1,105 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (MinGW-w64 UCRT64 GCC)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build cppep & run unit tests / benchmarks
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          g++ --version
+          windres --version
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
+
+      - name: Verify zero third-party DLL dependencies
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          Write-Host "=== cppep.exe DLL imports ==="
+          objdump -p .\build\cppep.exe | Select-String "DLL Name"
+          Write-Host "=== cppep_shell_host.exe DLL imports ==="
+          objdump -p .\build\cppep_shell_host.exe | Select-String "DLL Name"
+          $bad = objdump -p .\build\cppep.exe | Select-String -Pattern "libwinpthread|libstdc\+\+|libgcc"
+          if ($bad) {
+            throw "Unexpected runtime DLL dependency found: $bad"
+          }
+
+      - name: Package release archive & SHA-256 checksums
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: pack
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zipName = "cppep-$tag-win64.zip"
+          $stage = Join-Path $PWD "build\_release_stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item ".\build\cppep.exe", ".\build\cppep_shell_host.exe", ".\LICENSE", ".\README.md" -Destination $stage
+          $zipPath = Join-Path $PWD "build\$zipName"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          Remove-Item $stage -Recurse -Force
+
+          $hZip  = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+          $hExe  = (Get-FileHash ".\build\cppep.exe" -Algorithm SHA256).Hash
+          $hHost = (Get-FileHash ".\build\cppep_shell_host.exe" -Algorithm SHA256).Hash
+          $sums = "$hZip  $zipName`r`n$hExe  cppep.exe`r`n$hHost  cppep_shell_host.exe`r`n"
+          [System.IO.File]::WriteAllText((Join-Path $PWD "build\SHA256SUMS.txt"), $sums, (New-Object System.Text.UTF8Encoding($false)))
+
+          Write-Output "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
+          Write-Output "sums_path=$PWD\build\SHA256SUMS.txt" >> $env:GITHUB_OUTPUT
+          Write-Output "sha256_zip=$hZip" >> $env:GITHUB_OUTPUT
+          Write-Output "sha256_exe=$hExe" >> $env:GITHUB_OUTPUT
+          Write-Output "sha256_host=$hHost" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: cppep ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Native **C++20 + Direct2D** Windows file explorer built automatically via GitHub Actions.
+            Extract `cppep-${{ github.ref_name }}-win64.zip`, keep `cppep.exe` and `cppep_shell_host.exe` in the same folder, and run `cppep.exe`.
+
+            ### SHA-256 Checksums
+            ```text
+            ${{ steps.pack.outputs.sha256_zip }}  cppep-${{ github.ref_name }}-win64.zip
+            ${{ steps.pack.outputs.sha256_exe }}  cppep.exe
+            ${{ steps.pack.outputs.sha256_host }}  cppep_shell_host.exe
+            ```
+          files: |
+            ${{ steps.pack.outputs.zip_path }}
+            ${{ steps.pack.outputs.sums_path }}
+
+      - name: Upload build artifact (non-tag runs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cppep-win64-build
+          path: |
+            build/cppep.exe
+            build/cppep_shell_host.exe
+          retention-days: 7

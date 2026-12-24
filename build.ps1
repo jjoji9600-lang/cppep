@@ -45,7 +45,7 @@ $Libs = @(
     "-lole32", "-loleaut32", "-luuid",
     "-lshell32", "-lshlwapi", "-ldwmapi",
     "-lcomctl32", "-lgdi32", "-luser32", "-ladvapi32",
-    "-static-libgcc", "-static-libstdc++"
+    "-static-libgcc", "-static-libstdc++", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic"
 )
 
 $OutExe = Join-Path $BuildDir $OutName
@@ -54,17 +54,21 @@ Write-Host "正在编译 cppep -> $OutExe" -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw "编译 cppep 失败" }
 
 $SizeKB = [math]::Round((Get-Item $OutExe).Length / 1KB, 1)
-# 确保在普通权限构建时写入 Medium 完整性标签，避免双击触发发布者安全警告
-& icacls $OutExe /setintegritylevel Medium | Out-Null
+# 确保在本地普通权限构建时写入 Medium 完整性标签，避免双击触发发布者安全警告
+if (-not $env:GITHUB_ACTIONS) {
+    & icacls $OutExe /setintegritylevel Medium | Out-Null
+}
 Write-Host "编译成功！体积: $SizeKB KB" -ForegroundColor Green
 
 # 编译独立的第三方右键菜单隔离宿主进程（防扩展崩溃拖死主窗口）
 $HostExe = Join-Path $BuildDir "cppep_shell_host.exe"
 Write-Host "正在编译隔离右键宿主 -> $HostExe" -ForegroundColor Cyan
 & g++ @CommonFlags "-municode" "-mwindows" "$Root\src\shell_host\shell_host_main.cpp" $ResObj -o $HostExe `
-    -lole32 -luuid -lshell32 -lshlwapi -luser32 -static-libgcc -static-libstdc++
+    -lole32 -luuid -lshell32 -lshlwapi -luser32 -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 if ($LASTEXITCODE -ne 0) { throw "编译 cppep_shell_host.exe 失败" }
-& icacls $HostExe /setintegritylevel Medium | Out-Null
+if (-not $env:GITHUB_ACTIONS) {
+    & icacls $HostExe /setintegritylevel Medium | Out-Null
+}
 $HostKB = [math]::Round((Get-Item $HostExe).Length / 1KB, 1)
 Write-Host "隔离宿主编译成功！体积: $HostKB KB" -ForegroundColor Green
 
@@ -78,7 +82,7 @@ if ($Test) {
         "$Root\src\platform\search_index.cpp",
         "$Root\src\platform\everything_ipc.cpp"
     )
-    & g++ @CommonFlags @BenchSrc -o $BenchExe -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -ladvapi32 -luser32 -static-libgcc -static-libstdc++
+    & g++ @CommonFlags @BenchSrc -o $BenchExe -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -ladvapi32 -luser32 -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
     if ($LASTEXITCODE -ne 0) { throw "编译测试失败" }
     & $BenchExe
     if ($LASTEXITCODE -ne 0) { throw "测试运行失败" }
