@@ -273,6 +273,17 @@ private:
     float drag_start_y_ = 0.0f;
     int drag_pane_idx_ = 0;
 
+    // 鼠标框选多选（Rubber-band / Marquee Selection）
+    bool marquee_pending_ = false;
+    bool marquee_active_ = false;
+    int marquee_pane_idx_ = 0;
+    float marquee_start_x_ = 0.0f;
+    float marquee_start_y_ = 0.0f;
+    float marquee_cur_x_ = 0.0f;
+    float marquee_cur_y_ = 0.0f;
+    bool marquee_additive_ = false;
+    std::unordered_set<uint32_t> marquee_base_sel_;
+
     // 待自动定位高亮的文件名（来自 /select,<path> 启动参数）
     std::wstring pending_select_name_;
 

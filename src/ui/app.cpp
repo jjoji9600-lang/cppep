@@ -21,6 +21,7 @@ constexpr UINT_PTR kEditSubclassId = 1;
 constexpr UINT_PTR kToastTimerId = 1001;
 constexpr UINT_PTR kFilterTimerId = 1002;
 constexpr UINT_PTR kSearchTimerId = 1003;
+constexpr UINT_PTR kOpsHideTimerId = 1004;
 
 // 内部异步消息载荷
 struct DirLoadedPayload {
@@ -100,6 +101,7 @@ enum MenuCmd : UINT {
     CMD_SHELL_MENU_ISOLATED,
     CMD_PROPERTIES,
     CMD_REFRESH,
+    CMD_SELECT_ALL,
     CMD_OPEN_OTHER_PANE,
 };
 
@@ -582,6 +584,13 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             } else if (wp == kSearchTimerId) {
                 KillTimer(hwnd_, kSearchTimerId);
                 async_run_search(search_query_);
+            } else if (wp == kOpsHideTimerId) {
+                KillTimer(hwnd_, kOpsHideTimerId);
+                // 仅在没有进行中的任务时自动收起操作中心
+                if (!active_op_cancel_) {
+                    ops_drawer_open_ = false;
+                    invalidate();
+                }
             }
             return 0;
         }
@@ -974,11 +983,14 @@ LRESULT CppepApp::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             }
             active_op_cancel_.reset();
             if (st->failed) {
+                KillTimer(hwnd_, kOpsHideTimerId);
                 show_toast(st->detail.empty() ? L"操作失败" : st->detail, true);
             } else if (st->cancelled) {
                 show_toast(L"已取消操作");
+                SetTimer(hwnd_, kOpsHideTimerId, 1600, nullptr);
             } else {
                 show_toast(st->summary + L" 已完成");
+                SetTimer(hwnd_, kOpsHideTimerId, 2000, nullptr);
             }
             refresh_active_pane();
             if (dual_pane_) {
@@ -1560,6 +1572,7 @@ void CppepApp::start_copy_or_move_op(const std::vector<std::wstring>& sources, c
     task.total = sources.size();
     op_tasks_.push_back(task);
     ops_drawer_open_ = true;
+    KillTimer(hwnd_, kOpsHideTimerId);
 
     HWND hwnd = hwnd_;
     pool_.enqueue([hwnd, op_id, sources, dest_dir, is_move, cancel, summary = task.summary]() {
@@ -1600,6 +1613,7 @@ void CppepApp::start_delete_op(const std::vector<std::wstring>& targets, bool to
     task.total = targets.size();
     op_tasks_.push_back(task);
     ops_drawer_open_ = true;
+    KillTimer(hwnd_, kOpsHideTimerId);
 
     HWND hwnd = hwnd_;
     pool_.enqueue([hwnd, op_id, targets, to_recycle_bin, cancel, summary = task.summary]() {
@@ -1828,6 +1842,76 @@ HitTarget CppepApp::hit_test(float x, float y) const {
 }
 
 void CppepApp::on_mouse_move(float x, float y) {
+    if (marquee_pending_ || marquee_active_) {
+        float dx = x - marquee_start_x_;
+        float dy = y - marquee_start_y_;
+        if (!marquee_active_ && dx * dx + dy * dy >= 16.0f) {
+            marquee_active_ = true;
+            marquee_pending_ = false;
+        }
+        if (marquee_active_) {
+            auto& pane = panes_[marquee_pane_idx_];
+            if (auto* t = pane.current()) {
+                // 拖到视口上下边缘时自动微幅滚动，方便跨屏框选
+                if (y < pane.list_rect.top + 12.0f && t->scroll_y > 0.0f) {
+                    t->scroll_y = std::max(0.0f, t->scroll_y - 18.0f);
+                } else if (y > pane.list_rect.bottom - 12.0f && t->scroll_y < t->max_scroll_y) {
+                    t->scroll_y = std::min(t->max_scroll_y, t->scroll_y + 18.0f);
+                }
+
+                // 转换为内容坐标系（考虑 scroll_y 偏移）
+                marquee_cur_x_ = std::clamp(x, pane.list_rect.left, pane.list_rect.right);
+                marquee_cur_y_ = std::clamp(y, pane.list_rect.top, pane.list_rect.bottom) + t->scroll_y;
+
+                float sel_l = std::min(marquee_start_x_, marquee_cur_x_);
+                float sel_r = std::max(marquee_start_x_, marquee_cur_x_);
+                float sel_t = std::min(marquee_start_y_, marquee_cur_y_);
+                float sel_b = std::max(marquee_start_y_, marquee_cur_y_);
+
+                t->selected_entries = marquee_additive_ ? marquee_base_sel_ : std::unordered_set<uint32_t>{};
+
+                size_t total = t->visible_indices.size();
+                if (t->view_mode == ViewMode::Details) {
+                    int first = std::max(0, static_cast<int>((sel_t - pane.list_rect.top) / kRowH));
+                    int last = std::min(static_cast<int>(total) - 1,
+                                        static_cast<int>((sel_b - pane.list_rect.top) / kRowH));
+                    for (int vr = first; vr <= last; ++vr) {
+                        float ry_t = pane.list_rect.top + static_cast<float>(vr) * kRowH;
+                        float ry_b = ry_t + kRowH;
+                        if (ry_b >= sel_t && ry_t <= sel_b && sel_r >= pane.list_rect.left) {
+                            t->selected_entries.insert(t->visible_indices[vr]);
+                            t->focus_visible_row = vr;
+                        }
+                    }
+                } else {
+                    int cols = std::max(1, pane.grid_cols);
+                    float cell_w = pane.grid_cell_w;
+                    float cell_h = pane.grid_cell_h;
+                    size_t rows = (total + cols - 1) / cols;
+                    int r_first = std::max(0, static_cast<int>((sel_t - pane.list_rect.top - 8.0f) / cell_h));
+                    int r_last = std::min(static_cast<int>(rows) - 1,
+                                          static_cast<int>((sel_b - pane.list_rect.top - 8.0f) / cell_h));
+                    for (int r = r_first; r <= r_last; ++r) {
+                        for (int c = 0; c < cols; ++c) {
+                            size_t vr = static_cast<size_t>(r) * cols + c;
+                            if (vr >= total) break;
+                            float cx = pane.list_rect.left + 8.0f + c * cell_w;
+                            float cy = pane.list_rect.top + 8.0f + r * cell_h;
+                            float card_l = cx + 4.0f, card_t = cy + 4.0f;
+                            float card_r = cx + cell_w - 4.0f, card_b = cy + cell_h - 4.0f;
+                            if (card_r >= sel_l && card_l <= sel_r && card_b >= sel_t && card_t <= sel_b) {
+                                t->selected_entries.insert(t->visible_indices[vr]);
+                                t->focus_visible_row = static_cast<int>(vr);
+                            }
+                        }
+                    }
+                }
+                invalidate();
+            }
+        }
+        return;
+    }
+
     if (dragging_col_ > 0) {
         float delta = x - drag_col_start_x_;
         if (dragging_col_ == 1) col_w_modified_ = std::clamp(drag_col_start_w_ - delta, 96.0f, 280.0f);
@@ -2050,6 +2134,21 @@ void CppepApp::on_lbutton_down(float x, float y, bool double_click, WPARAM mods)
             if (double_click) {
                 pending_file_drag_ = false;
                 trigger_open_focused();
+            } else if (!(mods & (MK_SHIFT | MK_CONTROL)) && t->view_mode == ViewMode::Details &&
+                       x > panes_[h.pane_idx].col_x_modified + 16.0f &&
+                       t->selected_entries.size() <= 1) {
+                // 在详情视图右侧列空白处按住拖动时直接发起框选（轻点则正常选中该行，手感对齐 Explorer）
+                pending_file_drag_ = false;
+                marquee_pending_ = true;
+                marquee_active_ = false;
+                marquee_pane_idx_ = h.pane_idx;
+                marquee_additive_ = false;
+                marquee_base_sel_.clear();
+                marquee_start_x_ = x;
+                marquee_start_y_ = y + t->scroll_y;
+                marquee_cur_x_ = x;
+                marquee_cur_y_ = y + t->scroll_y;
+                SetCapture(hwnd_);
             } else {
                 pending_file_drag_ = true;
                 drag_start_x_ = x;
@@ -2063,7 +2162,18 @@ void CppepApp::on_lbutton_down(float x, float y, bool double_click, WPARAM mods)
         case HitKind::PaneEmpty: {
             active_pane_ = h.pane_idx;
             if (auto* t = panes_[h.pane_idx].current()) {
-                t->select_single_visible(-1);
+                bool additive = (mods & (MK_CONTROL | MK_SHIFT)) != 0;
+                marquee_pending_ = true;
+                marquee_active_ = false;
+                marquee_pane_idx_ = h.pane_idx;
+                marquee_additive_ = additive;
+                marquee_base_sel_ = additive ? t->selected_entries : std::unordered_set<uint32_t>{};
+                marquee_start_x_ = x;
+                marquee_start_y_ = y + t->scroll_y;
+                marquee_cur_x_ = x;
+                marquee_cur_y_ = y + t->scroll_y;
+                if (!additive) t->select_single_visible(-1);
+                SetCapture(hwnd_);
                 invalidate();
             }
             break;
@@ -2075,6 +2185,13 @@ void CppepApp::on_lbutton_down(float x, float y, bool double_click, WPARAM mods)
 
 void CppepApp::on_lbutton_up(float, float) {
     pending_file_drag_ = false;
+    if (marquee_pending_ || marquee_active_) {
+        marquee_pending_ = false;
+        marquee_active_ = false;
+        marquee_base_sel_.clear();
+        ReleaseCapture();
+        invalidate();
+    }
     if (dragging_col_ > 0) {
         dragging_col_ = -1;
         ReleaseCapture();
@@ -2272,6 +2389,16 @@ void CppepApp::on_key_down(WPARAM vk) {
     if (alt && vk == VK_LEFT) { go_back(active_pane_); return; }
     if (alt && vk == VK_RIGHT) { go_forward(active_pane_); return; }
     if (alt && vk == VK_UP) { go_up(active_pane_); return; }
+    if (alt && vk == VK_RETURN) {
+        if (auto* t = panes_[active_pane_].current()) {
+            int idx = t->focused_entry_idx();
+            std::wstring p = (idx >= 0 && idx < static_cast<int>(t->entries.size()))
+                                 ? entry_full_path(t->path, t->entries[idx])
+                                 : t->path;
+            open_properties_dialog(hwnd_, p);
+        }
+        return;
+    }
     if (vk == VK_RETURN) { trigger_open_focused(); return; }
     if (vk == VK_TAB && dual_pane_) {
         active_pane_ = 1 - active_pane_;
@@ -2343,8 +2470,9 @@ void CppepApp::show_context_menu(const POINT& screen_pt, int pane_idx, int click
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, CMD_REVEAL, L"在系统资源管理器中定位");
         AppendMenuW(menu, MF_STRING, CMD_SHELL_MENU_ISOLATED, L"系统右键菜单 (隔离进程)...");
-        AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, L"属性");
+        AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, L"属性\tAlt+Enter");
     } else {
+        AppendMenuW(menu, MF_STRING, CMD_SELECT_ALL, L"全选\tCtrl+A");
         AppendMenuW(menu, MF_STRING, CMD_REFRESH, L"刷新\tF5");
         AppendMenuW(menu, MF_STRING, CMD_PASTE, L"粘贴\tCtrl+V");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -2352,13 +2480,15 @@ void CppepApp::show_context_menu(const POINT& screen_pt, int pane_idx, int click
         AppendMenuW(menu, MF_STRING, CMD_NEW_FILE, L"新建文本文件");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, CMD_TERMINAL, L"在此处打开终端");
+        AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, L"文件夹属性\tAlt+Enter");
     }
 
     UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
     DestroyMenu(menu);
 
     auto sel_paths = t->get_selected_paths();
-    std::wstring focus_path = (focus_idx >= 0 && focus_idx < static_cast<int>(t->entries.size()))
+    // 确定「属性」目标：右键选中项时看该项，空白处右键时看当前文件夹
+    std::wstring focus_path = (clicked_vrow >= 0 && focus_idx >= 0 && focus_idx < static_cast<int>(t->entries.size()))
                                   ? entry_full_path(t->path, t->entries[focus_idx])
                                   : t->path;
 
@@ -2405,6 +2535,10 @@ void CppepApp::show_context_menu(const POINT& screen_pt, int pane_idx, int click
             break;
         case CMD_PROPERTIES: open_properties_dialog(hwnd_, focus_path); break;
         case CMD_REFRESH: refresh_active_pane(); break;
+        case CMD_SELECT_ALL:
+            t->selected_entries.clear();
+            for (uint32_t idx : t->visible_indices) t->selected_entries.insert(idx);
+            break;
         default: break;
     }
 }
@@ -2861,6 +2995,26 @@ void CppepApp::render_pane(PaneState& pane, int pane_idx) {
         render_details_view(pane, *tab, is_active_pane);
     } else {
         render_grid_view(pane, *tab, is_active_pane);
+    }
+
+    // 绘制鼠标框选矩形（Rubber-band Selection）
+    if (marquee_active_ && marquee_pane_idx_ == pane_idx) {
+        float l = std::min(marquee_start_x_, marquee_cur_x_);
+        float r = std::max(marquee_start_x_, marquee_cur_x_);
+        float t_y = std::min(marquee_start_y_, marquee_cur_y_) - tab->scroll_y;
+        float b_y = std::max(marquee_start_y_, marquee_cur_y_) - tab->scroll_y;
+        l = std::max(l, pane.list_rect.left);
+        r = std::min(r, pane.list_rect.right);
+        t_y = std::max(t_y, pane.list_rect.top);
+        b_y = std::min(b_y, pane.list_rect.bottom);
+        if (r > l && b_y > t_y) {
+            D2D1_COLOR_F fill = theme_.accent;
+            fill.a = theme_.dark ? 0.18f : 0.14f;
+            D2D1_COLOR_F stroke = theme_.accent;
+            stroke.a = 0.85f;
+            rt_->FillRectangle(mk_rect(l, t_y, r, b_y), brush(fill));
+            rt_->DrawRectangle(mk_rect(l, t_y, r, b_y), brush(stroke), 1.0f);
+        }
     }
 
     // 绘制虚拟滚动条
