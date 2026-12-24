@@ -72,6 +72,14 @@
 | `Delete` / `Shift+Delete` | 分批移至回收站 / 永久删除 |
 | `Alt+←` / `→` / `↑` | 后退 / 前进 / 上一级 |
 
+### cppep.exe 与 cppep_shell_host.exe 的关系
+
+两者是 **「主程序 + 隔离沙箱子进程」** 的关系，解压后请保持在同一目录：
+
+- **`cppep.exe`**：主窗口程序，负责所有文件浏览、GPU 渲染、异步文件夹大小、搜索、预览与拖放操作。
+- **`cppep_shell_host.exe`**：按需启动、用完即退的辅助进程，仅在你点击右键菜单中的 **「系统右键菜单 (隔离进程)...」** 时被拉起，用来单独加载第三方 Windows Shell 扩展（如网盘、压缩软件、Git 插件等）。即使某个坏扩展卡死或崩溃，主窗口 `cppep.exe` 依然不受影响。
+- 若单独只放置 `cppep.exe` 也能正常使用，仅无法调用隔离的系统第三方右键菜单。
+
 ### 从源码构建
 
 环境要求：Windows 10/11 + MinGW-w64 (`g++` 13+ 与 `windres`)，**无需 CMake 或任何第三方库**。
@@ -109,6 +117,14 @@ Tired of Windows `explorer.exe` freezing on large folders, stalling 30+ seconds 
 - **Tree-in-Details Inline Expansion**: Click `▸` / `▾` or press `→` / `←` to asynchronously expand/collapse nested subfolders right inside the Details view without losing context.
 - **Out-of-Process Context Menu Isolation (`cppep_shell_host.exe`)**: Launches third-party `IContextMenu2/3` shell extensions in a tiny ~251 KB helper process so a misbehaving extension can never hang or crash `cppep.exe`.
 - **Daily-Driver Essentials**: Vertical sidebar tabs, dual-pane comparison (`Ctrl+Shift+D`), saved workspaces (`Ctrl+Shift+B`), 0 ms Back/Forward directory snapshot LRU cache, native OLE drag-out (`IDropSource`/`IDataObject`) to VS Code/browsers/chat apps, Quick Look (`Space`) for images/text/folders/hex, `Ctrl + Wheel` grid scaling, persistent JSON session & column widths (`%LOCALAPPDATA%\cppep\session.json`), and dark/light themes synced with DWM.
+
+### Relationship between `cppep.exe` and `cppep_shell_host.exe`
+
+They work as a **main process + isolated helper process** pair — keep both files in the same folder:
+
+- **`cppep.exe`**: The main file explorer window handling browsing, GPU rendering, async folder sizes, search, Quick Look, tabs, and drag-and-drop.
+- **`cppep_shell_host.exe`**: A tiny on-demand helper launched only when you choose **"系统右键菜单 (隔离进程)..."** (isolated system context menu). It hosts third-party Windows shell extensions (`IContextMenu2/3`) in a separate process and exits right after you pick an action or dismiss the menu — so a buggy or frozen extension can never hang or crash `cppep.exe`.
+- Running `cppep.exe` alone still works for everyday browsing; only the isolated third-party shell menu will be unavailable.
 
 ### Build & Test
 
