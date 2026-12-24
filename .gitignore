@@ -1,0 +1,19 @@
+# Build artifacts
+build/
+*.exe
+*.o
+*.obj
+*.pdb
+*.ilk
+*.log
+
+# Local session / temp files
+session.json
+_selftest_tmp/
+
+# IDE / OS
+.vscode/
+.vs/
+.idea/
+Thumbs.db
+Desktop.ini
