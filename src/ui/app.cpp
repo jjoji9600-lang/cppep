@@ -110,6 +110,8 @@ enum MenuCmd : UINT {
     CMD_DELETE_RECYCLE,
     CMD_DELETE_PERM,
     CMD_TERMINAL,
+    CMD_TERMINAL_ADMIN,
+    CMD_RESTART_ADMIN,
     CMD_REVEAL,
     CMD_SHELL_MENU_ISOLATED,
     CMD_PROPERTIES,
@@ -2581,6 +2583,10 @@ void CppepApp::show_context_menu(const POINT& screen_pt, int pane_idx, int click
         AppendMenuW(menu, MF_STRING, CMD_NEW_FILE, L"新建文本文件");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, CMD_TERMINAL, L"在此处打开终端");
+        AppendMenuW(menu, MF_STRING, CMD_TERMINAL_ADMIN, L"在此处打开终端 (管理员)");
+        if (!is_process_elevated()) {
+            AppendMenuW(menu, MF_STRING, CMD_RESTART_ADMIN, L"以管理员身份重启 cppep");
+        }
         AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, L"文件夹属性\tAlt+Enter");
     }
 
@@ -2627,7 +2633,19 @@ void CppepApp::show_context_menu(const POINT& screen_pt, int pane_idx, int click
                 start_delete_op(sel_paths, false);
             }
             break;
-        case CMD_TERMINAL: open_in_terminal(t->path); break;
+        case CMD_TERMINAL: open_in_terminal(t->path, false); break;
+        case CMD_TERMINAL_ADMIN: open_in_terminal(t->path, true); break;
+        case CMD_RESTART_ADMIN: {
+            wchar_t self_exe[MAX_PATH] = {};
+            if (GetModuleFileNameW(nullptr, self_exe, MAX_PATH)) {
+                std::wstring arg = L"\"" + t->path + L"\"";
+                HINSTANCE h = ShellExecuteW(hwnd_, L"runas", self_exe, arg.c_str(), t->path.c_str(), SW_SHOWNORMAL);
+                if (reinterpret_cast<uintptr_t>(h) > 32) {
+                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                }
+            }
+            break;
+        }
         case CMD_REVEAL: reveal_in_windows_explorer(focus_path); break;
         case CMD_SHELL_MENU_ISOLATED:
             if (!launch_isolated_shell_menu(screen_pt, sel_paths.empty() ? std::vector<std::wstring>{ focus_path } : sel_paths)) {

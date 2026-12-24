@@ -252,6 +252,29 @@ inline LaunchTarget parse_launch_arg(const std::wstring& raw_input) {
     return out;
 }
 
+// 为 Windows Terminal (-d "...") 安全转义目录参数，修复 C:\ 尾部反斜杠转义引号导致的 0x8007010b 错误
+inline std::wstring format_wt_dir_arg(const std::wstring& dir_path) {
+    std::wstring p = normalize_path(dir_path);
+    size_t trailing_bs = 0;
+    while (trailing_bs < p.size() && p[p.size() - 1 - trailing_bs] == L'\\') {
+        ++trailing_bs;
+    }
+    // 闭合引号前若存在反斜杠，必须按 Win32 CRT 解析规则加倍转义
+    std::wstring escaped = p + std::wstring(trailing_bs, L'\\');
+    return L"-d \"" + escaped + L"\"";
+}
+
+// 为 PowerShell -LiteralPath '...' 单引号安全转义（兼容盘符根、空格、方括号与中文）
+inline std::wstring escape_ps_single_quoted(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 4);
+    for (wchar_t c : s) {
+        if (c == L'\'') out += L"''";
+        else out.push_back(c);
+    }
+    return out;
+}
+
 // 根据小写扩展名判定文件类别与可读类型名
 inline FileCategory classify_extension(const std::wstring& ext, bool is_dir, std::wstring& type_label) {
     if (is_dir) {

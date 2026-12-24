@@ -60,7 +60,7 @@ bool launch_isolated_shell_menu(const POINT& screen_pt, const std::vector<std::w
 
 // 打开文件/目录/终端/属性/定位到系统资源管理器
 bool open_path_default(HWND hwnd, const std::wstring& path);
-bool open_in_terminal(const std::wstring& dir_path);
+bool open_in_terminal(const std::wstring& dir_path, bool as_admin = false);
 bool open_properties_dialog(HWND hwnd, const std::wstring& path);
 bool reveal_in_windows_explorer(const std::wstring& path);
 

@@ -195,6 +195,11 @@ int main() {
         auto t5 = parse_launch_arg(L"\"D:\\Projects\\cppep\\\"");
         check(!t5.delegate_to_explorer && t5.dir_to_open == L"D:\\Projects\\cppep" && t5.select_filename.empty(),
               "parse_launch_arg plain quoted folder");
+
+        // 终端启动目录参数转义（修复 C:\ 尾部反斜杠转义引号导致的 0x8007010b）
+        check(format_wt_dir_arg(L"C:\\") == L"-d \"C:\\\\\"", "format_wt_dir_arg drive root C:\\");
+        check(format_wt_dir_arg(L"D:\\My Docs\\sub") == L"-d \"D:\\My Docs\\sub\"", "format_wt_dir_arg spaced path");
+        check(escape_ps_single_quoted(L"D:\\Bob's [Dir]") == L"D:\\Bob''s [Dir]", "escape_ps_single_quoted");
     }
 
     std::printf("=== 全部通过: %d 项检查 ===\n", g_passed);

@@ -572,12 +572,17 @@ bool open_path_default(HWND hwnd, const std::wstring& path) {
     return reinterpret_cast<uintptr_t>(inst) > 32;
 }
 
-bool open_in_terminal(const std::wstring& dir_path) {
-    std::wstring args = L"-d \"" + dir_path + L"\"";
-    HINSTANCE inst = ShellExecuteW(nullptr, L"open", L"wt.exe", args.c_str(), dir_path.c_str(), SW_SHOWNORMAL);
+bool open_in_terminal(const std::wstring& dir_path, bool as_admin) {
+    std::wstring norm = normalize_path(dir_path);
+    const wchar_t* verb = as_admin ? L"runas" : L"open";
+    std::wstring wt_args = format_wt_dir_arg(norm);
+    // Windows Terminal 在管理员模式下同样支持 -d 参数（已安全转义 C:\ 尾部反斜杠）
+    HINSTANCE inst = ShellExecuteW(nullptr, verb, L"wt.exe", wt_args.c_str(), norm.c_str(), SW_SHOWNORMAL);
     if (reinterpret_cast<uintptr_t>(inst) > 32) return true;
-    // 回退到 PowerShell
-    inst = ShellExecuteW(nullptr, L"open", L"powershell.exe", nullptr, dir_path.c_str(), SW_SHOWNORMAL);
+
+    // 若未安装 Windows Terminal 或启动失败，回退至 PowerShell，并用 -LiteralPath 避免路径转义/空格问题
+    std::wstring ps_args = L"-NoExit -Command \"Set-Location -LiteralPath '" + escape_ps_single_quoted(norm) + L"'\"";
+    inst = ShellExecuteW(nullptr, verb, L"powershell.exe", ps_args.c_str(), norm.c_str(), SW_SHOWNORMAL);
     return reinterpret_cast<uintptr_t>(inst) > 32;
 }
 
